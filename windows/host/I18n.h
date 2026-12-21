@@ -63,6 +63,7 @@ enum class Key {
     RemoteUnlockLabel,
     RemoteUnlockTooltip,
     LaunchAtLoginLabel,
+    RecordSessionsLabel,
     LanguageFollowSystem,
 
     // Auto-update UI

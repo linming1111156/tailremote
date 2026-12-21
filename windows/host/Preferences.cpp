@@ -132,11 +132,15 @@ bool saveSettings(JsonVal settings, std::string* err) {
         markLoginItemConfigured();
     }
     auto skippedVal = settings["skippedUpdateVersion"];
-    if (skippedVal.isString()) {
+    auto recordVal = settings["recordRemoteSessions"];
+    if (skippedVal.isString() || recordVal.isBool()) {
         if (!settings::update([&](MutJsonVal root) {
-            auto v = skippedVal.str();
-            if (v.empty()) root.erase("skippedUpdateVersion");
-            else root.set("skippedUpdateVersion", v);
+            if (skippedVal.isString()) {
+                auto v = skippedVal.str();
+                if (v.empty()) root.erase("skippedUpdateVersion");
+                else root.set("skippedUpdateVersion", v);
+            }
+            if (recordVal.isBool()) root.set("recordRemoteSessions", recordVal.boolean());
         }, err)) {
             return false;
         }

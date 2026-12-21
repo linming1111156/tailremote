@@ -80,6 +80,7 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINAR
 
 add_library(rtc STATIC
   host/json/Json.cpp
+  host/rtc/EpisodeRecorder.cpp
   host/rtc/Input.cpp
   host/rtc/RtcMedia.cpp
   host/rtc/Session.cpp

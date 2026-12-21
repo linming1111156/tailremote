@@ -153,6 +153,7 @@ export function initSession({
   let foregroundWatchdog = null;
   let pauseResumeTimer = null;
   let pauseResumeAttempts = 0;
+  let recordingStateHandler = () => {};
 
   const clearConnectOverlay = () => clearTimeout(connectOverlayTimer);
   const setSuppressAutoReconnect = (value) => { suppressAutoReconnect = value; };
@@ -247,6 +248,7 @@ export function initSession({
     clearTimeout(connectOverlayTimer);
     retire(current);
     current = null;
+    recordingStateHandler(null);
     resetRemoteCursor();
     video.srcObject = null;
     $('sound').disabled = true;
@@ -256,6 +258,7 @@ export function initSession({
     ++version;
     retire(current, true);
     current = null;
+    recordingStateHandler(null);
     resetRemoteCursor();
   };
 
@@ -272,6 +275,7 @@ export function initSession({
       ++version;
       retire(current);
       current = null;
+      recordingStateHandler(null);
       resetRemoteCursor();
       video.srcObject = null;
       $('sound').disabled = true;
@@ -287,6 +291,7 @@ export function initSession({
     clearTimeout(connectOverlayTimer);
     retire(current);
     current = null;
+    recordingStateHandler(null);
     lastRtcStats = null;
     resetRemoteCursor();
     if (!hadPicture) video.srcObject = null;
@@ -333,6 +338,7 @@ export function initSession({
         clearFirstFrameWatchdog(session, true);
         ++version;
         current = null;
+        recordingStateHandler(null);
         session.sendInput?.cancelPending?.();
         getInput().releaseAll();
         getTransfer?.()?.resetSession?.();
@@ -356,6 +362,14 @@ export function initSession({
             }
             if (msg?.type === 'sas-result' && current === session) {
               if (msg.ok === false) getTransfer?.()?.showToast(t('sas.requiresUnlock'), 5000);
+              return;
+            }
+            if (msg?.type === 'recording-state' && current === session) {
+              session.recordingAllowed = Boolean(msg.allowed);
+              session.recording = Boolean(msg.recording);
+              session.recordingPending = false;
+              recordingStateHandler(session);
+              if (msg.error) getTransfer()?.showToast(t('recording.failed'), 5000);
               return;
             }
             if (msg?.type === 'cursor-embedded' && current === session) {
@@ -544,6 +558,7 @@ export function initSession({
         if (current !== session) return;
         lastConnState = pc.connectionState || 'none';
         lastIceState = pc.iceConnectionState || lastIceState;
+        recordingStateHandler(session);
         if (pc.connectionState === 'connected') {
           clearAutoReconnect(true);
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
@@ -598,6 +613,9 @@ export function initSession({
         displayID: display.id,
         fps: prefs.fps,
         audio: prefs.audio,
+        recordingAllowed: Boolean(getHost()?.recordRemoteSessions),
+        recording: false,
+        recordingPending: false,
         showCursor: false,
         clientId: getClientId(),
       };
@@ -629,6 +647,7 @@ export function initSession({
       if (generation !== version) return;
       retire(current);
       current = null;
+      recordingStateHandler(null);
       resetRemoteCursor();
       if (error.status === 401 || error.authRequired) {
         suppressAutoReconnect = true;
@@ -752,6 +771,10 @@ export function initSession({
 
   return {
     get current() { return current; },
+    setRecordingStateHandler(handler) {
+      recordingStateHandler = typeof handler === 'function' ? handler : () => {};
+      if (current) recordingStateHandler(current);
+    },
     getConnStates: () => ({ ice: lastIceState, conn: lastConnState }),
     getRtcStats: () => lastRtcStats,
     snapshotRtcStats,

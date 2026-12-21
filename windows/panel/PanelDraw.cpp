@@ -178,8 +178,8 @@ static void drawControl(int id) {
             auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
             drawText(controls[FooterVersion].text, tf, pxf(6.0f), 0.0f, float(bw) - pxf(12.0f), float(bh), hot ? ink : muted);
         }
-    } else if (id == Login || id == RemoteUnlock) {
-        bool checked = id == Login ? model.login : model.remoteUnlock;
+    } else if (id == Login || id == RemoteUnlock || id == RecordSessions) {
+        bool checked = id == Login ? model.login : (id == RemoteUnlock ? model.remoteUnlock : model.recordRemoteSessions);
         float cbSize = pxf(15.0f);
         float cbY = (float(bh) - cbSize) * 0.5f;
         drawCheckbox(pxf(2.0f), cbY, cbSize, checked, hot, enabled);

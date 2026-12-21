@@ -31,7 +31,8 @@ struct StreamStats {
 
 class VideoPipeline {
 public:
-    using PacketCallback = std::function<void(const EncodedPacket& packet, uint32_t rtpTs90k)>;
+    using PacketCallback = std::function<void(const EncodedPacket& packet, uint32_t rtpTs90k,
+                                              int64_t hostTimestampNs)>;
 
     VideoPipeline(Display display,
                   std::shared_ptr<StreamStats> stats,

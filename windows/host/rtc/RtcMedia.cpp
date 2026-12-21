@@ -36,6 +36,7 @@ VideoPipeline::VideoPipeline(Display display,
         const char* lastCursorShape = "default";
         constexpr int kMaxConsecutiveErrors = 15;
         const auto epoch = std::chrono::steady_clock::now();
+        const int64_t epochHostNs = std::chrono::duration_cast<std::chrono::nanoseconds>(epoch.time_since_epoch()).count();
         bool respawnedForDesktop = false;
 
         auto targetSizeFor = [&](const Display& d, int fps) -> PixelSize {
@@ -125,9 +126,10 @@ VideoPipeline::VideoPipeline(Display display,
                     softwareBridgeSuppressedPid(bridgeRecovery));
             };
             auto attachEncoderCallback = [&](Encoder& enc, std::atomic_uint64_t& packetCount) {
-                enc.setPacketCallback([stats, &onPacket, &packetCount](const EncodedPacket& p) {
+                enc.setPacketCallback([stats, &onPacket, &packetCount, epochHostNs](const EncodedPacket& p) {
                     packetCount.fetch_add(1, std::memory_order_relaxed);
-                    if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts));
+                    const int64_t hostNs = epochHostNs + (p.pts * 1'000'000'000LL) / 90'000LL;
+                    if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts), hostNs);
                     std::lock_guard lock(stats->mutex);
                     stats->frames++;
                     stats->seconds += p.encodeSeconds;

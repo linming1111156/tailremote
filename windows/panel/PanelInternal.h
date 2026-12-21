@@ -57,6 +57,7 @@ enum ID {
     Copy = 11,
     Login = 13,
     RemoteUnlock = 15,
+    RecordSessions = 16,
     TabTailscale = 20,
     TabDirect = 21,
     DirToggle = 22,

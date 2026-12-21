@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "SettingsStore.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
@@ -243,6 +244,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         payload.set("connections", static_cast<uint64_t>(sessions.size()))
                .set("networkError", net.error)
                .set("launchAtLogin", launchAtLogin())
+               .set("recordRemoteSessions", settings::read()["recordRemoteSessions"].boolean(false))
                .set("remoteUnlock", serviceInstalled())
                .set("displayModes", physicalModes)
                .set("virtualDisplays", physicalModes)

@@ -33,6 +33,7 @@ struct Snapshot {
     int displays = 0, connections = 0;
     bool reachable = false, login = false, remoteUnlock = false, writeFailed = false;
     bool directEnabled = false;
+    bool recordRemoteSessions = false;
     int directPort = 7444;
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
@@ -146,6 +147,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
         if (!pid.empty()) s.controllingPeerIds.push_back(std::move(pid));
     });
     s.login = status.boolean("launchAtLogin", false);
+    s.recordRemoteSessions = status.boolean("recordRemoteSessions", false);
     s.remoteUnlock = status.boolean("remoteUnlock", s.remoteUnlock);
     if (auto d = status["direct"]; d.isObject()) {
         s.directEnabled = d.boolean("enabled", false);

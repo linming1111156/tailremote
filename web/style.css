@@ -423,6 +423,13 @@ body.view-mode {
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
 }
+#toolbar #recordingButton[aria-pressed='true'] {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+#toolbar #recordingButton[aria-pressed='true'] .recordIconDot {
+  opacity: 1;
+}
 #toolbar .badgeDot {
   width: 6px;
   height: 6px;
@@ -462,7 +469,8 @@ body.view-mode {
   display: block;
 }
 #toolbar #pinBarButton,
-#toolbar #updateButton {
+#toolbar #updateButton,
+#toolbar #recordingButton {
   width: 30px;
   padding: 0;
   justify-content: center;
@@ -1847,7 +1855,7 @@ body:not(.touch-mode) .touch-only {
     display: none;
   }
   #toolbar .disp-item { padding: 0 10px; }
-  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton { width: 40px; min-width: 40px; padding: 0; }
+  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton, #toolbar #recordingButton { width: 40px; min-width: 40px; padding: 0; }
   #revealBar {
     top: max(8px, env(safe-area-inset-top));
     width: 84px;

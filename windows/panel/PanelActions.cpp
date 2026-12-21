@@ -624,6 +624,21 @@ void activate(int id) {
         refresh();
         return;
     }
+    case RecordSessions: {
+        settingsBusy = true;
+        render();
+        const bool enabled = !model.recordRemoteSessions;
+        HWND owner = window;
+        std::thread([owner, enabled] {
+            auto body = tv::MutJsonDoc::object();
+            body.root().set("recordRemoteSessions", enabled);
+            const bool saved = panel::postSettings(body.dump());
+            auto result = std::make_unique<Snapshot>(panel::fetch(std::nullopt));
+            result->writeFailed = !saved;
+            if (PostMessageW(owner, fetched, 1, (LPARAM)result.get())) result.release();
+        }).detach();
+        return;
+    }
     case Copy: copy(); return;
     }
 }

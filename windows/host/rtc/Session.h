@@ -1,6 +1,7 @@
 #pragma once
 #include "media/CapturePolicy.h"
 #include "Input.h"
+#include "EpisodeRecorder.h"
 #include "Loopback.h"
 #include "RtcMedia.h"
 #include <tailrtc.h>
@@ -66,6 +67,8 @@ public:
     bool expired() const;
     void displayChanged();
     void sendMessage(const std::string& text);
+    void stopRecordingForPolicy();
+    void sendRecordingPolicyState();
 
 private:
     friend struct SessionBitrateTestAccess;
@@ -77,6 +80,11 @@ private:
     static void onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len);
 
     void closeSession();
+    bool startRecordingEpisode();
+    void stopRecordingEpisode();
+    bool recordingEpisodeActive() const;
+    void recordVideoPacket(const EncodedPacket& packet, int64_t hostTimestampNs);
+    void recordInputPacket(const uint8_t* data, size_t len);
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);
     void syncAudioLocked(bool wantAudio);
@@ -84,6 +92,8 @@ private:
     Rtc& rtc_;
     Display display_;
     Input input_;
+    std::unique_ptr<EpisodeRecorder> recorder_;
+    mutable std::mutex recorderMutex_;
     tailrtc_t* transport_ = nullptr;
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
     CaptureFitPolicy fitPolicy_{};

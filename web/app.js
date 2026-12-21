@@ -159,6 +159,29 @@ function startViewer() {
     $('qualityButton').title = t('toolbar.streamTitle');
   }
 
+  function refreshRecordingButton(activeSession = getCurrent()) {
+    const button = $('recordingButton');
+    if (!button) return;
+    const supported = host?.platform === 'windows';
+    const allowed = activeSession?.recordingAllowed ?? Boolean(host?.recordRemoteSessions);
+    const recording = Boolean(activeSession?.recording);
+    button.hidden = !supported;
+    button.disabled = !activeSession || activeSession.pc?.connectionState !== 'connected' || !allowed;
+    button.setAttribute('aria-pressed', String(recording));
+    const label = t(recording ? 'recording.stop' : (allowed ? 'recording.start' : 'recording.disabled'));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
+
+  $('recordingButton').onclick = () => {
+    const activeSession = getCurrent();
+    if (!activeSession || !activeSession.recordingAllowed) return;
+    const type = activeSession.recording ? 'recording-stop' : 'recording-start';
+    if (!activeSession.sendRaw(JSON.stringify({ type }))) return;
+    $('recordingButton').disabled = true;
+    activeSession.recordingPending = true;
+  };
+
   function restoreStageFocus(expectedEl) {
     if (panel.open || !$('connection').hidden) return;
     const active = document.activeElement;
@@ -515,6 +538,8 @@ function startViewer() {
     getInput: () => input,
     getTransfer: () => transfer,
   });
+  session.setRecordingStateHandler((activeSession) => refreshRecordingButton(activeSession));
+  refreshRecordingButton();
   overlay = initOverlay({
     getHost,
     getPrefs,

@@ -150,6 +150,9 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
     auto* self = static_cast<Session*>(ud);
     if (label && std::strcmp(label, "mouse") == 0) return;
     self->dcOpen_.store(true, std::memory_order_release);
+    self->sendMessage(std::string(R"({"type":"recording-state","allowed":)") +
+                      (recordRemoteSessionsEnabled() ? "true" : "false") +
+                      R"(,"recording":)" + (self->recordingEpisodeActive() ? "true" : "false") + "}");
 }
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
@@ -159,6 +162,7 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     if (data[0] != '{') {
         if (data[0] >= 0x01 && data[0] <= 0x06) {
             self->input_.receiveBinary(data, len);
+            self->recordInputPacket(data, len);
             return;
         }
         std::string_view msg(reinterpret_cast<const char*>(data), len);
@@ -178,6 +182,23 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
         return;
     }
     std::string_view msg(reinterpret_cast<const char*>(data), len);
+    if (auto doc = JsonDoc::parse(msg); doc && doc["type"].isString()) {
+        const auto type = doc["type"].str();
+        if (type == "recording-start") {
+            const bool started = self->startRecordingEpisode();
+            self->sendMessage(std::string(R"({"type":"recording-state","allowed":)") +
+                              (recordRemoteSessionsEnabled() ? "true" : "false") +
+                              R"(,"recording":)" + (self->recordingEpisodeActive() ? "true" : "false") +
+                              (started ? "}" : R"(,"error":"recording-disabled-or-storage-unavailable"})"));
+            return;
+        }
+        if (type == "recording-stop") {
+            self->stopRecordingEpisode();
+            self->sendMessage(std::string(R"({"type":"recording-state","allowed":)") +
+                              (recordRemoteSessionsEnabled() ? "true" : "false") + R"(,"recording":false})");
+            return;
+        }
+    }
     if (msg.find("\"sas\"") != std::string_view::npos) {
         if (auto doc = JsonDoc::parse(msg); doc && doc["type"].str() == "sas") {
             const uint64_t now = GetTickCount64();
@@ -211,8 +232,9 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
     }
     auto pipeline = std::make_unique<VideoPipeline>(
         display_, stats, codec, h264Profile, fitPolicy, initialRate,
-        [this](const EncodedPacket& p, uint32_t rtpTs90k) {
+        [this](const EncodedPacket& p, uint32_t rtpTs90k, int64_t hostTimestampNs) {
             if (!transport_ || !p.data || p.size == 0) return;
+            recordVideoPacket(p, hostTimestampNs);
             tailrtc_video_frame_t vf{};
             vf.codec = negotiatedCodec_;
             vf.data = p.data;
@@ -238,6 +260,68 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
         const int cap = std::max(kMinBitrateBps, maxBitrateLimit_);
         video_->setTargetBitrate(std::clamp(lastTargetBitrate_, kMinBitrateBps, cap));
     }
+}
+
+bool Session::startRecordingEpisode() {
+    std::lock_guard lock(recorderMutex_);
+    if (!recordRemoteSessionsEnabled()) return false;
+    if (recorder_) return true;
+    auto recorder = std::make_unique<EpisodeRecorder>();
+    if (!recorder->valid()) return false;
+    recorder->setCodec(negotiatedCodec_ == TAILRTC_CODEC_H265);
+    {
+        std::lock_guard statsLock(stats->mutex);
+        recorder->setVideoFormat(stats->width, stats->height, stats->captureFps.load(std::memory_order_relaxed));
+    }
+    recorder_ = std::move(recorder);
+    stats->forceKeyFrame.store(true, std::memory_order_release);
+    return true;
+}
+
+void Session::stopRecordingEpisode() {
+    std::unique_ptr<EpisodeRecorder> stopped;
+    {
+        std::lock_guard lock(recorderMutex_);
+        stopped = std::move(recorder_);
+    }
+}
+
+void Session::stopRecordingForPolicy() {
+    stopRecordingEpisode();
+    if (dcOpen_.load(std::memory_order_acquire)) {
+        sendMessage(R"({"type":"recording-state","allowed":false,"recording":false})");
+    }
+}
+
+void Session::sendRecordingPolicyState() {
+    if (dcOpen_.load(std::memory_order_acquire)) {
+        sendMessage(std::string(R"({"type":"recording-state","allowed":)") +
+                    (recordRemoteSessionsEnabled() ? "true" : "false") +
+                    R"(,"recording":)" + (recordingEpisodeActive() ? "true" : "false") + "}");
+    }
+}
+
+bool Session::recordingEpisodeActive() const {
+    std::lock_guard lock(recorderMutex_);
+    return recorder_ != nullptr;
+}
+
+void Session::recordVideoPacket(const EncodedPacket& packet, int64_t hostTimestampNs) {
+    std::lock_guard lock(recorderMutex_);
+    if (!recorder_ || !packet.data || packet.size == 0) return;
+    recorder_->appendVideoPacket(hostTimestampNs, packet.data, packet.size, packet.key);
+    int width = 0, height = 0;
+    {
+        std::lock_guard statsLock(stats->mutex);
+        width = stats->width;
+        height = stats->height;
+    }
+    recorder_->setVideoFormat(width, height, stats->captureFps.load(std::memory_order_relaxed));
+}
+
+void Session::recordInputPacket(const uint8_t* data, size_t len) {
+    std::lock_guard lock(recorderMutex_);
+    if (recorder_) recorder_->appendInputPacket(data, len);
 }
 
 void Session::syncAudioLocked(bool wantAudio) {

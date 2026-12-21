@@ -395,6 +395,19 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (!saveSettings(body, &saveErr)) {
             return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
         }
+        if (auto recording = body["recordRemoteSessions"]; recording.isBool()) {
+            std::vector<std::shared_ptr<Session>> activeSessions;
+            {
+                std::lock_guard lock(mutex);
+                activeSessions.reserve(sessions.size());
+                for (const auto& [id, active] : sessions) activeSessions.push_back(active.session);
+            }
+            for (const auto& active : activeSessions) {
+                if (!active) continue;
+                if (recording.boolean()) active->sendRecordingPolicyState();
+                else active->stopRecordingForPolicy();
+            }
+        }
         auto outDoc = MutJsonDoc::object();
         outDoc.root().set("ok", true);
         reply(res, outDoc);

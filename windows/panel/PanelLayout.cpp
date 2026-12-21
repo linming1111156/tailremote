@@ -252,9 +252,11 @@ void layout() {
     int loginW = std::clamp(int(std::ceil(measureTextWidth(controls[Login].text, fmtRegular.Get()) / scaleF)) + 23, 68, 150);
     int unlockW =
         std::clamp(int(std::ceil(measureTextWidth(controls[RemoteUnlock].text, fmtRegular.Get()) / scaleF)) + 23, 68, 150);
-    int gap = 16;
+    int recordW = std::clamp(int(std::ceil(measureTextWidth(controls[RecordSessions].text, fmtRegular.Get()) / scaleF)) + 23, 68, 150);
+    int gap = 10;
     int loginX = width - 20 - loginW;
-    int unlockX = loginX - gap - unlockW;
+    int recordX = loginX - gap - recordW;
+    int unlockX = recordX - gap - unlockW;
     const bool footerIconMode = dialogs.updateApplyBusy || model.updateState != "idle";
     int verW = footerIconMode
         ? 26
@@ -263,6 +265,7 @@ void layout() {
     put(FooterVersion, 20, height - 35, verW, 24);
     put(RemoteUnlock, unlockX, height - 35, unlockW, 24);
     put(Login, loginX, height - 35, loginW, 24);
+    put(RecordSessions, recordX, height - 35, recordW, 24);
 
     for (int id : {RemoteUnlock, DirPortPill, DirResetBtn, FooterVersion}) {
         TOOLINFOW tool{sizeof tool};
@@ -303,6 +306,7 @@ struct RenderCache {
     std::wstring footerTooltip;
     bool login = false;
     bool remoteUnlock = false;
+    bool recordRemoteSessions = false;
     bool fastPoll = false;
     size_t peerCount = 0;
     bool tsAiCopied = false;
@@ -343,6 +347,7 @@ void render(bool forceLayout) {
         set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
         set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
         set(Login, T(tv::i18n::Key::LaunchAtLoginLabel));
+        set(RecordSessions, T(tv::i18n::Key::RecordSessionsLabel));
         set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
         updateTooltipText(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockTooltip));
         updateTooltipText(DirPortPill, T(tv::i18n::Key::DirectPortTooltip));
@@ -560,6 +565,7 @@ void render(bool forceLayout) {
     }
 
     enableIfChanged(Login, model.reachable && !settingsBusy);
+    enableIfChanged(RecordSessions, model.reachable && !settingsBusy);
     enableIfChanged(RemoteUnlock, !serviceBusy);
     if (!c.initialized || model.login != c.login) {
         c.login = model.login;
@@ -568,6 +574,10 @@ void render(bool forceLayout) {
     if (!c.initialized || model.remoteUnlock != c.remoteUnlock) {
         c.remoteUnlock = model.remoteUnlock;
         invalidateControl(RemoteUnlock);
+    }
+    if (!c.initialized || model.recordRemoteSessions != c.recordRemoteSessions) {
+        c.recordRemoteSessions = model.recordRemoteSessions;
+        invalidateControl(RecordSessions);
     }
 
     const bool wantFastPoll = model.reachable && model.url.empty() && model.networkError.empty();
