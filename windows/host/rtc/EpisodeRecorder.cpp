@@ -89,32 +89,40 @@ EpisodeRecorder::EpisodeRecorder() : startHostNs_(steadyNowNs()) {
     if (!makeDirectory(episodeDir_)) return;
 
     const auto dir = std::filesystem::path(episodeDir_);
+    diagnostics_.open(dir / L"recording-diagnostics.jsonl", std::ios::binary | std::ios::trunc);
     video_.open(dir / L"video.annexb", std::ios::binary | std::ios::trunc);
     frames_.open(dir / L"frames.jsonl", std::ios::binary | std::ios::trunc);
     events_.open(dir / L"events.jsonl", std::ios::binary | std::ios::trunc);
     valid_ = video_.is_open() && frames_.is_open() && events_.is_open();
     if (!valid_) {
-        video_.close();
-        frames_.close();
-        events_.close();
-        std::error_code ec;
-        std::filesystem::remove_all(dir, ec);
+        writeDiagnosticLocked("error", "episode_file_open_failed", "One or more recording data files could not be opened");
         return;
     }
     frames_ << "{\"type\":\"schema\",\"timestamp_unit\":\"ns_from_episode_start\",\"segment_duration_ms\":3000}\n";
     events_ << "{\"type\":\"schema\",\"timestamp_unit\":\"ns_from_episode_start\",\"segment_duration_ms\":3000}\n";
+    writeDiagnosticLocked("info", "episode_started", "Recording files opened");
+    try {
+        monitorThread_ = std::jthread([this](std::stop_token stop) { monitorVideo(stop); });
+    } catch (...) {
+        writeDiagnosticLocked("error", "video_monitor_start_failed", "Could not start the recording health monitor");
+    }
 }
 
 EpisodeRecorder::~EpisodeRecorder() {
+    if (monitorThread_.joinable()) {
+        monitorThread_.request_stop();
+        monitorThread_.join();
+    }
     std::lock_guard lock(mutex_);
-    if (!valid_) return;
     const int64_t end = steadyNowNs();
-    video_.flush();
-    frames_.flush();
-    events_.flush();
+    flushDataLocked();
+    writeDiagnosticLocked(valid_ ? "info" : "error", "episode_stopped",
+                          videoStarted_ ? "Recording closed" : "Recording closed without a video keyframe");
+    diagnostics_.flush();
     video_.close();
     frames_.close();
     events_.close();
+    diagnostics_.close();
     writeManifest(end);
 }
 
@@ -140,23 +148,43 @@ void EpisodeRecorder::appendVideoPacket(int64_t hostNs, const uint8_t* data, siz
     if (!data || size == 0) return;
     std::lock_guard lock(mutex_);
     if (!valid_) return;
+    ++videoPacketsSeen_;
+    if (key) ++videoKeyframesSeen_;
+    lastVideoPacketArrivalNs_ = steadyNowNs();
+    if (hostNs < startHostNs_) {
+        ++videoTimestampsBeforeStart_;
+        if (videoTimestampsBeforeStart_ == 1)
+            writeDiagnosticLocked("warning", "video_timestamp_before_episode_start",
+                                  "Encoder packet timestamp precedes the episode start clock");
+        return;
+    }
     if (!videoStarted_) {
-        if (!key || hostNs < startHostNs_) return;
+        if (!key) {
+            ++videoPacketsBeforeKeyframe_;
+            return;
+        }
         videoStarted_ = true;
+        writeDiagnosticLocked("info", "video_started_at_keyframe", "First video keyframe accepted");
     }
     const int64_t t = relativeNs(hostNs);
     video_.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
-    if (!video_) { valid_ = false; return; }
+    if (!video_) {
+        writeDiagnosticLocked("error", "video_write_failed", "Writing video.annexb failed");
+        valid_ = false;
+        return;
+    }
     frames_ << "{\"t_ns\":" << t << ",\"segment\":" << (t / kSegmentNs)
             << ",\"offset\":" << videoOffset_ << ",\"bytes\":" << size
             << ",\"key\":" << (key ? "true" : "false") << "}\n";
     videoOffset_ += size;
-    if (!frames_) valid_ = false;
+    if (!frames_) {
+        writeDiagnosticLocked("error", "frame_index_write_failed", "Writing frames.jsonl failed");
+        valid_ = false;
+        return;
+    }
     const int64_t segment = t / kSegmentNs;
     if (segment > lastFlushedSegment_) {
-        video_.flush();
-        frames_.flush();
-        events_.flush();
+        flushDataLocked();
         lastFlushedSegment_ = segment;
     }
 }
@@ -219,13 +247,74 @@ void EpisodeRecorder::appendInputPacket(const uint8_t* data, size_t size) {
         return;
     }
     out << "}\n";
-    if (!out) valid_ = false;
+    if (!out) {
+        writeDiagnosticLocked("error", "input_event_write_failed", "Writing events.jsonl failed");
+        valid_ = false;
+        return;
+    }
+    ++inputPacketsWritten_;
     const int64_t segment = t / kSegmentNs;
     if (segment > lastFlushedSegment_) {
-        video_.flush();
-        frames_.flush();
-        events_.flush();
+        flushDataLocked();
         lastFlushedSegment_ = segment;
+    }
+}
+
+void EpisodeRecorder::flushDataLocked() {
+    video_.flush();
+    if (video_.is_open() && !video_) {
+        writeDiagnosticLocked("error", "video_flush_failed", "Flushing video.annexb failed");
+        valid_ = false;
+    }
+    frames_.flush();
+    if (frames_.is_open() && !frames_) {
+        writeDiagnosticLocked("error", "frame_index_flush_failed", "Flushing frames.jsonl failed");
+        valid_ = false;
+    }
+    events_.flush();
+    if (events_.is_open() && !events_) {
+        writeDiagnosticLocked("error", "input_event_flush_failed", "Flushing events.jsonl failed");
+        valid_ = false;
+    }
+}
+
+void EpisodeRecorder::writeDiagnosticLocked(const char* level, const char* event, const char* message) {
+    if (!diagnostics_.is_open()) return;
+    diagnostics_ << "{\"t_ns\":" << relativeNs(steadyNowNs()) << ",\"level\":";
+    jsonString(diagnostics_, level);
+    diagnostics_ << ",\"event\":";
+    jsonString(diagnostics_, event);
+    diagnostics_ << ",\"message\":";
+    jsonString(diagnostics_, message);
+    diagnostics_ << ",\"video_packets\":" << videoPacketsSeen_
+                 << ",\"keyframes\":" << videoKeyframesSeen_
+                 << ",\"packets_before_first_keyframe\":" << videoPacketsBeforeKeyframe_
+                 << ",\"timestamps_before_episode_start\":" << videoTimestampsBeforeStart_
+                 << ",\"input_events\":" << inputPacketsWritten_ << "}\n";
+    diagnostics_.flush();
+}
+
+void EpisodeRecorder::monitorVideo(std::stop_token stop) {
+    using namespace std::chrono_literals;
+    while (!stop.stop_requested()) {
+        std::this_thread::sleep_for(1s);
+        if (stop.stop_requested()) break;
+        std::lock_guard lock(mutex_);
+        const int64_t now = steadyNowNs();
+        if (!videoStarted_ && now - startHostNs_ >= 5'000'000'000LL) {
+            if (videoPacketsSeen_ == 0 && !noVideoPacketsReported_) {
+                writeDiagnosticLocked("error", "video_no_packets", "No encoded video packets reached the recorder within 5 seconds");
+                noVideoPacketsReported_ = true;
+            } else if (videoPacketsSeen_ > 0 && !noKeyframeReported_) {
+                writeDiagnosticLocked("error", "video_keyframe_missing", "Video packets arrived, but no keyframe started the episode within 5 seconds");
+                noKeyframeReported_ = true;
+            }
+        }
+        if (videoStarted_ && lastVideoPacketArrivalNs_ > 0 && now - lastVideoPacketArrivalNs_ >= 5'000'000'000LL &&
+            (lastVideoStallReportNs_ == 0 || now - lastVideoStallReportNs_ >= 30'000'000'000LL)) {
+            writeDiagnosticLocked("warning", "video_packet_stall", "No encoded video packet reached the recorder for 5 seconds");
+            lastVideoStallReportNs_ = now;
+        }
     }
 }
 
@@ -239,11 +328,18 @@ void EpisodeRecorder::writeManifest(int64_t endHostNs) {
         << "  \"start_host_ns\": " << startHostNs_ << ",\n"
         << "  \"end_host_ns\": " << endHostNs << ",\n"
         << "  \"duration_ns\": " << std::max<int64_t>(0, endHostNs - startHostNs_) << ",\n"
+        << "  \"recorder_valid\": " << (valid_ ? "true" : "false") << ",\n"
+        << "  \"video_packets_seen\": " << videoPacketsSeen_ << ",\n"
+        << "  \"video_keyframes_seen\": " << videoKeyframesSeen_ << ",\n"
+        << "  \"video_packets_before_first_keyframe\": " << videoPacketsBeforeKeyframe_ << ",\n"
+        << "  \"video_timestamps_before_episode_start\": " << videoTimestampsBeforeStart_ << ",\n"
+        << "  \"input_events_written\": " << inputPacketsWritten_ << ",\n"
         << "  \"segment_duration_ms\": 3000,\n"
         << "  \"video\": {\"file\": \"video.annexb\", \"width\": " << width_
         << ", \"height\": " << height_ << ", \"fps\": " << fps_ << ", \"codec\": \""
         << (hevc_ ? "H265" : "H264") << "\", \"format\": \"Annex-B\", \"frames\": \"frames.jsonl\"},\n"
-        << "  \"events\": \"events.jsonl\"\n}\n";
+        << "  \"events\": \"events.jsonl\",\n"
+        << "  \"diagnostics\": \"recording-diagnostics.jsonl\"\n}\n";
 }
 
 } // namespace tv

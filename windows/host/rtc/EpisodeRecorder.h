@@ -5,6 +5,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace tv {
 
@@ -26,6 +27,9 @@ public:
 
 private:
     int64_t relativeNs(int64_t hostNs) const;
+    void monitorVideo(std::stop_token stop);
+    void flushDataLocked();
+    void writeDiagnosticLocked(const char* level, const char* event, const char* message);
     void writeManifest(int64_t endHostNs);
 
     mutable std::mutex mutex_;
@@ -40,10 +44,21 @@ private:
     int64_t lastFlushedSegment_ = -1;
     uint32_t lastPointerSeq_ = 0;
     bool hasPointerSeq_ = false;
+    uint64_t videoPacketsSeen_ = 0;
+    uint64_t videoKeyframesSeen_ = 0;
+    uint64_t videoPacketsBeforeKeyframe_ = 0;
+    uint64_t videoTimestampsBeforeStart_ = 0;
+    uint64_t inputPacketsWritten_ = 0;
+    int64_t lastVideoPacketArrivalNs_ = 0;
+    int64_t lastVideoStallReportNs_ = 0;
+    bool noVideoPacketsReported_ = false;
+    bool noKeyframeReported_ = false;
     std::wstring episodeDir_;
     std::ofstream video_;
     std::ofstream frames_;
     std::ofstream events_;
+    std::ofstream diagnostics_;
+    std::jthread monitorThread_;
 };
 
 bool recordRemoteSessionsEnabled();
