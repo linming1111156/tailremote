@@ -211,39 +211,60 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
   }
   let onModifiersChange = null;
-  let macroTriggerHeld = false;
-  let macroRunning = false;
+  const macroRuntime = new Map();
   let macroCapture = null;
   const suppressedCaptureUps = new Set();
   const macroModifierCodes = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
-  const normalizedMacroConfig = () => {
+  function macroMappings() {
     const value = getMacroConfig?.() || {};
-    const sequence = Array.isArray(value.sequence) ? value.sequence.filter((code) => typeof code === 'string' && code && !macroModifierCodes.has(code)).slice(0, 12) : [];
-    const min = Math.max(0, Math.min(5000, Number(value.delayMinMs) || 0));
-    const max = Math.max(min, Math.min(5000, Number(value.delayMaxMs) || min));
-    return { enabled: Boolean(value.enabled), trigger: typeof value.trigger === 'string' ? value.trigger : '', sequence, delayMinMs: min, delayMaxMs: max };
-  };
+    if (Array.isArray(value.mappings)) {
+      return value.mappings.filter((mapping) => mapping && typeof mapping.id === 'string').map((mapping) => ({
+        ...mapping,
+        enabled: Boolean(mapping.enabled),
+        trigger: typeof mapping.trigger === 'string' ? mapping.trigger : '',
+        actions: Array.isArray(mapping.actions) ? mapping.actions.filter((action) => action && typeof action.code === 'string' && action.code && !macroModifierCodes.has(action.code)).slice(0, 12) : [],
+        jitterMinMs: Math.max(0, Math.min(5000, Number(mapping.jitterMinMs ?? 20) || 0)),
+        jitterMaxMs: Math.max(0, Math.min(5000, Number(mapping.jitterMaxMs ?? 80) || 0)),
+      }));
+    }
+    if (!value.trigger || !Array.isArray(value.sequence) || !value.sequence.length) return [];
+    const oldMin = Math.max(0, Math.min(5000, Number(value.delayMinMs) || 50));
+    const oldMax = Math.max(oldMin, Math.min(5000, Number(value.delayMaxMs) || 150));
+    return [{
+      id: 'migrated-shortcut', enabled: Boolean(value.enabled), trigger: value.trigger,
+      actions: value.sequence.filter((code) => typeof code === 'string' && code && !macroModifierCodes.has(code)).slice(0, 12)
+        .map((code, index) => ({ code, delayMs: index ? (oldMin + oldMax) / 2 : 0, holdMs: 45 })),
+      jitterMinMs: 0, jitterMaxMs: Math.ceil((oldMax - oldMin) / 2),
+    }];
+  }
   function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
-  async function runMacro() {
-    if (macroRunning) return;
-    const config = normalizedMacroConfig();
-    if (!config.enabled || !config.sequence.length) return;
-    macroRunning = true;
+  async function runMacro(mapping) {
+    const existing = macroRuntime.get(mapping.id);
+    if (existing) { existing.held = true; return; }
+    const state = { held: true, cancelled: false, trigger: mapping.trigger };
+    macroRuntime.set(mapping.id, state);
     try {
       do {
-        for (let i = 0; i < config.sequence.length; i++) {
-          if (!normalizedMacroConfig().enabled) break;
-          await key('down', config.sequence[i], 0, false);
-          await key('up', config.sequence[i], 0, false);
-          if (i + 1 < config.sequence.length) {
-            const delay = config.delayMinMs + Math.random() * (config.delayMaxMs - config.delayMinMs);
-            await wait(delay);
+        const current = macroMappings().find((item) => item.id === mapping.id);
+        if (!current?.enabled || !current.actions.length) break;
+        for (let i = 0; i < current.actions.length; i++) {
+          if (state.cancelled) break;
+          const action = current.actions[i];
+          await key('down', action.code, 0, false);
+          await wait(Math.max(20, Math.min(5000, Number(action.holdMs) || 45)));
+          await key('up', action.code, 0, false);
+          const next = current.actions[i + 1];
+          if (next && !state.cancelled) {
+            const baseDelay = Math.max(0, Math.min(10000, (Number(next.delayMs) || 0) - (Number(action.holdMs) || 0)));
+            const minJitter = Math.max(0, current.jitterMinMs);
+            const maxJitter = Math.max(minJitter, current.jitterMaxMs);
+            const magnitude = minJitter + Math.random() * (maxJitter - minJitter);
+            await wait(Math.max(0, baseDelay + (Math.random() < 0.5 ? -magnitude : magnitude)));
           }
         }
-      } while (macroTriggerHeld && normalizedMacroConfig().enabled);
+      } while (state.held && !state.cancelled && macroMappings().some((item) => item.id === mapping.id && item.enabled));
     } finally {
-      macroRunning = false;
-      if (macroTriggerHeld && normalizedMacroConfig().enabled) runMacro();
+      if (macroRuntime.get(mapping.id) === state) macroRuntime.delete(mapping.id);
     }
   }
   function captureKey(event) {
@@ -258,27 +279,46 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         if (macroCapture.target === 'trigger') {
           macroCapture.onCode(raw);
           macroCapture = null;
-        } else if (!macroCapture.codes.includes(raw)) {
-          macroCapture.codes.push(raw);
-          macroCapture.onCodes([...macroCapture.codes]);
+        } else if (macroCapture.actions.length < 12) {
+          const now = performance.now();
+          const previous = macroCapture.actions.at(-1);
+          const action = { code: raw, delayMs: previous ? Math.max(0, Math.round(now - previous.downAt)) : 0, holdMs: 45, downAt: now };
+          macroCapture.actions.push(action);
+          macroCapture.downByCode.set(raw, action);
+          macroCapture.onActions(macroCapture.actions.map(({ downAt, ...item }) => ({ ...item })));
         }
       }
-    } else if (suppressedCaptureUps.has(raw)) suppressedCaptureUps.delete(raw);
+    } else {
+      if (macroCapture?.target === 'sequence') {
+        const action = macroCapture.downByCode.get(raw);
+        if (action) {
+          action.holdMs = Math.max(20, Math.min(5000, Math.round(performance.now() - action.downAt)));
+          macroCapture.downByCode.delete(raw);
+          macroCapture.onActions(macroCapture.actions.map(({ downAt, ...item }) => ({ ...item })));
+        }
+      }
+      if (suppressedCaptureUps.has(raw)) suppressedCaptureUps.delete(raw);
+    }
     return true;
   }
   window.addEventListener('keydown', captureKey, true);
   window.addEventListener('keyup', captureKey, true);
   function startMacroCapture(target, onValue) {
     macroCapture = target === 'sequence'
-      ? { target, codes: [], onCodes: onValue }
+      ? { target, actions: [], downByCode: new Map(), onActions: onValue }
       : { target: 'trigger', onCode: onValue };
     return () => { if (macroCapture) macroCapture = null; };
   }
   function finishMacroCapture() {
     if (macroCapture?.target !== 'sequence') return null;
-    const codes = [...macroCapture.codes];
+    const finishedAt = performance.now();
+    for (const action of macroCapture.downByCode.values()) {
+      action.holdMs = Math.max(20, Math.min(5000, Math.round(finishedAt - action.downAt)));
+    }
+    macroCapture.downByCode.clear();
+    const actions = macroCapture.actions.map(({ downAt, ...item }) => ({ ...item }));
     macroCapture = null;
-    return codes;
+    return actions;
   }
   function cancelMacroCapture() { macroCapture = null; }
   function wireModMask() {
@@ -593,16 +633,14 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       }
       if (!code) return;
     }
-    const macro = normalizedMacroConfig();
-    if (macro.enabled && macro.trigger && code === macro.trigger) {
+    const matchingMacros = macroMappings().filter((mapping) => mapping.enabled && mapping.trigger === code);
+    const activeMacroTrigger = [...macroRuntime.values()].some((state) => state.trigger === code);
+    if (matchingMacros.length || activeMacroTrigger) {
       event.preventDefault();
       if (down) {
-        if (!event.repeat) {
-          macroTriggerHeld = true;
-          runMacro();
-        }
+        if (!event.repeat) matchingMacros.forEach((mapping) => runMacro(mapping));
       } else {
-        macroTriggerHeld = false;
+        for (const state of macroRuntime.values()) if (state.trigger === code) state.held = false;
       }
       return;
     }
@@ -748,7 +786,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   flushPendingTapRef = flushPendingTap;
 
   function releaseAll(emitWire = true) {
-    macroTriggerHeld = false;
+    for (const state of macroRuntime.values()) { state.held = false; state.cancelled = true; }
+    macroRuntime.clear();
     macroCapture = null;
     suppressedCaptureUps.clear();
     cancelPending?.();
@@ -825,6 +864,18 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (!virtualHeld.has(code)) return false;
       virtualHeld.delete(code);
       return key('up', code, 0, false);
+    },
+    startMacroMapping(id) {
+      const mapping = macroMappings().find((item) => item.id === id && item.enabled && item.trigger && item.actions.length);
+      if (!mapping) return false;
+      runMacro(mapping);
+      return true;
+    },
+    stopMacroMapping(id) {
+      const state = macroRuntime.get(id);
+      if (!state) return false;
+      state.held = false;
+      return true;
     },
     startMacroCapture,
     finishMacroCapture,

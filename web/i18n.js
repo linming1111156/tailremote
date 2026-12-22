@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'gamepad-controls-20261222';
+export const I18N_VERSION = 'gamepad-hotkey-bind-20261222';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -97,6 +97,10 @@ const EN_DICT = {
   "gamepad.addHint": "Buttons send the selected key while pressed. Drag or resize them in edit mode.",
   "gamepad.singleKey": "Single key",
   "gamepad.keySequence": "Key sequence",
+  "gamepad.hotkey": "Configured hotkey",
+  "gamepad.hotkeyOff": "disabled",
+  "gamepad.selectHotkey": "Select a configured hotkey",
+  "gamepad.noHotkeys": "No configured hotkeys",
   "gamepad.bindingType": "Button binding type",
   "gamepad.sequencePlaceholder": "For example, Q+R",
   "gamepad.invalidSequence": "Enter 2 to 12 valid keys separated by +.",
@@ -130,8 +134,8 @@ const EN_DICT = {
   "panel.auto": "Maxxing",
   "panel.dataSaver": "Data Saver",
   "panel.streamModeDesc": "Sharp image with best smoothness when possible. Data Saver uses less bandwidth.",
-  "macro.title": "Key sequence",
-  "macro.description": "Hold the trigger key to run the sequence. Repeats run one at a time after the current sequence finishes.",
+  "macro.title": "Hotkey mappings",
+  "macro.description": "Add multiple trigger-to-sequence mappings. Recording stores each key's hold time and the gaps between presses; playback adds a configurable random offset to each recorded gap.",
   "macro.enabled": "Enable",
   "macro.trigger": "Trigger",
   "macro.sequence": "Sequence",
@@ -145,6 +149,14 @@ const EN_DICT = {
   "macro.delayMin": "Minimum delay in milliseconds",
   "macro.delayMax": "Maximum delay in milliseconds",
   "macro.ms": "ms",
+  "macro.addMapping": "Add hotkey mapping",
+  "macro.removeMapping": "Remove mapping",
+  "macro.noMappings": "No mappings yet. Add one to start.",
+  "macro.emptySequence": "No sequence recorded",
+  "macro.jitter": "Random timing offset",
+  "macro.jitterMin": "Minimum random offset in milliseconds",
+  "macro.jitterMax": "Maximum random offset in milliseconds",
+  "macro.timingHint": "Each key keeps its recorded hold time. Playback gap = recorded gap ± a random value from this range.",
   "panel.statsHud": "Stats HUD",
   "panel.off": "Off",
   "panel.on": "On",

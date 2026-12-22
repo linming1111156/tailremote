@@ -1,4 +1,4 @@
-import { t } from './i18n.js';
+import { onLanguageChange, t } from './i18n.js';
 import { el, segmentedField } from './panel-stream.js';
 
 const DEFAULT_GAMEPAD = {
@@ -84,10 +84,10 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
       if (!cleanCode(config.bindings[direction])) config.bindings[direction] = DEFAULT_GAMEPAD.bindings[direction];
     }
     config.buttons = Array.isArray(config.buttons) ? config.buttons : defaultSettings().buttons;
-    config.buttons = config.buttons.filter((button) => button && cleanCode(button.code) && typeof button.id === 'string').map((button) => ({
+    config.buttons = config.buttons.filter((button) => button && (cleanCode(button.code) || (button.mode === 'macro' && typeof button.macroId === 'string')) && typeof button.id === 'string').map((button) => ({
       ...button,
-      mode: button.mode === 'sequence' && Array.isArray(button.codes) && button.codes.length ? 'sequence' : 'key',
-      codes: button.mode === 'sequence' && Array.isArray(button.codes) ? button.codes.filter(cleanCode).slice(0, 12) : [button.code],
+      mode: button.mode === 'macro' && typeof button.macroId === 'string' ? 'macro' : button.mode === 'sequence' && Array.isArray(button.codes) && button.codes.length ? 'sequence' : 'key',
+      codes: button.mode === 'sequence' && Array.isArray(button.codes) ? button.codes.filter(cleanCode).slice(0, 12) : button.mode === 'macro' ? [] : [button.code],
     }));
     return config;
   }
@@ -106,6 +106,7 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
   }
 
   function releaseAll() {
+    for (const pointer of pointers.values()) if (pointer.mode === 'macro-button') input.stopMacroMapping?.(pointer.macroId);
     for (const state of sequenceStates.values()) { state.held = false; state.cancelled = true; }
     sequenceStates.clear();
     sources.clear();
@@ -175,8 +176,8 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     const state = { held: true, cancelled: false };
     sequenceStates.set(id, state);
     const prefs = getPrefs();
-    const minDelay = clamp(Number(prefs?.macro?.delayMinMs ?? 50) || 0, 0, 5000);
-    const maxDelay = clamp(Number(prefs?.macro?.delayMaxMs ?? 150) || minDelay, minDelay, 5000);
+    const minDelay = clamp(Number(prefs?.macro?.jitterMinMs ?? 20) || 0, 0, 5000);
+    const maxDelay = clamp(Number(prefs?.macro?.jitterMaxMs ?? 80) || minDelay, minDelay, 5000);
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     (async () => {
       try {
@@ -187,7 +188,8 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
             await wait(35);
             await setSource(id, []);
             if (index + 1 < codes.length && !state.cancelled) {
-              await wait(minDelay + Math.random() * (maxDelay - minDelay));
+              const jitter = minDelay + Math.random() * (maxDelay - minDelay);
+              await wait(Math.max(0, 100 + (Math.random() < 0.5 ? -jitter : jitter)));
             }
           }
         } while (state.held && !state.cancelled);
@@ -261,7 +263,7 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     node.append(label);
 
     addHandle(node, 'gamepadDelete', t('gamepad.deleteButton'), '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>', () => {}, () => removeButton(buttonConfig.id));
-    addHandle(node, 'gamepadResize', t('gamepad.resizeButton'), '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12 12 5M8 12h4V8M4 9v3h3"/></svg>', (event) => {
+    addHandle(node, 'gamepadKeyResize', t('gamepad.resizeButton'), '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12 12 5M8 12h4V8M4 9v3h3"/></svg>', (event) => {
       if (!editMode) return;
       const rect = node.getBoundingClientRect();
       beginPointer(event, 'resize-button', node, { width: rect.width, height: rect.height });
@@ -269,17 +271,20 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
 
     node.addEventListener('pointerdown', (event) => {
       const value = settings();
-      if (!value?.enabled || event.target.closest('.gamepadDelete, .gamepadResize')) return;
+      if (!value?.enabled || event.target.closest('.gamepadDelete, .gamepadResize, .gamepadKeyResize')) return;
       event.preventDefault();
       event.stopPropagation();
       if (editMode) {
         const rect = node.getBoundingClientRect();
         beginPointer(event, 'move-button', node, { offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top });
       } else {
-        beginPointer(event, 'button', node);
+        const pointerMode = buttonConfig.mode === 'macro' ? 'macro-button' : 'button';
+        beginPointer(event, pointerMode, node, { macroId: buttonConfig.macroId });
         node.classList.add('active');
         if (buttonConfig.mode === 'sequence' && Array.isArray(buttonConfig.codes) && buttonConfig.codes.length) {
           startSequence(buttonConfig.id, node, buttonConfig.codes);
+        } else if (buttonConfig.mode === 'macro') {
+          if (!input.startMacroMapping?.(buttonConfig.macroId)) node.classList.remove('active');
         } else {
           setSource(buttonConfig.id, [buttonConfig.code]);
         }
@@ -379,6 +384,10 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
       if (sequence) sequence.held = false;
       else setSource(state.node.dataset.id, []);
     }
+    if (state.mode === 'macro-button') {
+      state.node.classList.remove('active');
+      input.stopMacroMapping?.(state.macroId);
+    }
     if (value && ['move-joystick', 'resize-joystick', 'move-button', 'resize-button'].includes(state.mode)) persist();
   }
 
@@ -412,7 +421,9 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     if (!value || value.buttons.length >= 12) return false;
     const id = `key-${globalThis.crypto?.randomUUID?.() || Date.now().toString(36)}`;
     const index = value.buttons.length;
-    value.buttons.push({ id, code: binding.codes[0], codes: binding.codes, mode: binding.mode, label: binding.label, x: 0.72 + (index % 3) * 0.07, y: 0.35 + Math.floor(index / 3) * 0.1, w: 0.09, h: 0.08, pill: false });
+    const code = binding.code || binding.codes?.[0];
+    if (!cleanCode(code)) return false;
+    value.buttons.push({ id, code, codes: binding.codes || [code], macroId: binding.macroId, mode: binding.mode, label: binding.label, x: 0.72 + (index % 3) * 0.07, y: 0.35 + Math.floor(index / 3) * 0.1, w: 0.09, h: 0.08, pill: false });
     persist();
     applyLayout();
     setEditMode(true, false);
@@ -457,15 +468,49 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     const modeSelect = document.createElement('select');
     modeSelect.add(new Option(t('gamepad.singleKey'), 'key'));
     modeSelect.add(new Option(t('gamepad.keySequence'), 'sequence'));
+    modeSelect.add(new Option(t('gamepad.hotkey'), 'macro'));
     modeSelect.setAttribute('aria-label', t('gamepad.bindingType'));
     const addInput = document.createElement('input');
     addInput.type = 'text'; addInput.autocomplete = 'off'; addInput.maxLength = 80; addInput.placeholder = t('gamepad.keyPlaceholder');
     addInput.setAttribute('aria-label', t('gamepad.addButton'));
+    const hotkeySelect = document.createElement('select');
+    hotkeySelect.setAttribute('aria-label', t('gamepad.hotkey'));
+    hotkeySelect.hidden = true;
+    const hotkeyOptions = () => {
+      const macro = getPrefs()?.macro || {};
+      if (Array.isArray(macro.mappings)) return macro.mappings.filter((item) => item && item.trigger && Array.isArray(item.actions) && item.actions.length).map((item) => ({
+        id: item.id,
+        trigger: item.trigger,
+        label: `${displayCode(item.trigger)} → ${item.actions.map((action) => displayCode(action.code)).join(' + ')}${item.enabled ? '' : ` · ${t('gamepad.hotkeyOff')}`}`,
+        enabled: Boolean(item.enabled),
+      }));
+      if (macro.trigger && Array.isArray(macro.sequence) && macro.sequence.length) return [{
+        id: 'migrated-shortcut', trigger: macro.trigger,
+        label: `${displayCode(macro.trigger)} → ${macro.sequence.map(displayCode).join(' + ')}${macro.enabled ? '' : ` · ${t('gamepad.hotkeyOff')}`}`,
+        enabled: Boolean(macro.enabled),
+      }];
+      return [];
+    };
+    const refreshHotkeyOptions = () => {
+      hotkeySelect.replaceChildren(new Option(t('gamepad.selectHotkey'), ''));
+      for (const mapping of hotkeyOptions()) {
+        const option = new Option(mapping.label, mapping.id);
+        option.disabled = !mapping.enabled;
+        hotkeySelect.add(option);
+      }
+      hotkeySelect.disabled = hotkeySelect.options.length <= 1;
+      if (hotkeySelect.disabled) hotkeySelect.options[0].textContent = t('gamepad.noHotkeys');
+    };
+    refreshHotkeyOptions();
     const add = el('button', t('gamepad.addButton'), 'panelActionBtn');
     add.type = 'button';
     add.onclick = () => {
       let binding;
-      if (modeSelect.value === 'sequence') {
+      if (modeSelect.value === 'macro') {
+        const mapping = hotkeyOptions().find((item) => item.id === hotkeySelect.value);
+        if (!mapping) { hotkeySelect.focus(); return; }
+        binding = { mode: 'macro', macroId: mapping.id, code: mapping.trigger, label: displayCode(mapping.trigger) };
+      } else if (modeSelect.value === 'sequence') {
         const parts = addInput.value.split(/[+,]/).map((part) => parseKey(part.trim()));
         if (parts.length < 2 || parts.length > 12 || parts.some((part) => !part)) {
           addInput.setCustomValidity(t('gamepad.invalidSequence')); addInput.reportValidity(); addInput.focus(); return;
@@ -477,15 +522,23 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
         binding = { mode: 'key', codes: [parsed.code], label: parsed.label };
       }
       addInput.setCustomValidity('');
-      if (addButton(binding)) addInput.value = '';
+      if (addButton(binding)) { addInput.value = ''; hotkeySelect.value = ''; }
     };
     addInput.addEventListener('input', () => addInput.setCustomValidity(''));
-    modeSelect.addEventListener('change', () => { addInput.placeholder = modeSelect.value === 'sequence' ? t('gamepad.sequencePlaceholder') : t('gamepad.keyPlaceholder'); addInput.value = ''; addInput.setCustomValidity(''); });
-    addRow.append(modeSelect, addInput, add);
+    modeSelect.addEventListener('change', () => {
+      const isMacro = modeSelect.value === 'macro';
+      addInput.hidden = isMacro;
+      hotkeySelect.hidden = !isMacro;
+      addInput.placeholder = modeSelect.value === 'sequence' ? t('gamepad.sequencePlaceholder') : t('gamepad.keyPlaceholder');
+      addInput.value = ''; addInput.setCustomValidity('');
+      if (isMacro) refreshHotkeyOptions();
+    });
+    addRow.append(modeSelect, addInput, hotkeySelect, add);
     content.append(el('p', t('gamepad.addHint'), 'sub'), addRow);
   }
 
   toggle.addEventListener('click', () => setEnabled(!settings()?.enabled));
+  onLanguageChange(() => applyLayout());
   sync();
   function sync() { releaseAll(); editMode = false; applyLayout(); }
 

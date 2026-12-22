@@ -22,7 +22,7 @@ private:
     void sendKey(uint8_t encoded, bool up);
     bool isKeyHeld(uint8_t encoded) const;
     void releaseMagnifyCtrl();
-    void handleKey(std::string_view code, bool down);
+    void handleKey(std::string_view code, bool down, bool repeat = false);
     void handleWheel(double dxRaw, double dyRaw);
     void handleMagnify(uint8_t phase, bool hasPos, double x, double y, double amount);
     void releaseLocked();

@@ -183,12 +183,18 @@ void Input::releaseMagnifyCtrl() {
         }
     }
 }
-void Input::handleKey(std::string_view code, bool down) {
+void Input::handleKey(std::string_view code, bool down, bool repeat) {
     const uint8_t encoded = scanCode(code);
     if (!encoded) return;
     const uint64_t bit = 1ULL << (encoded & 63u);
     uint64_t& word = keys_[encoded >> 6u];
     if (down) {
+        if ((word & bit) && !repeat) {
+            // A new press while the host still considers this key held means
+            // the previous keyup was lost. Repair state before pressing again.
+            word &= ~bit;
+            sendKey(encoded, true);
+        }
         if (encoded == kControlLeftScan && magnifySynthCtrl_) {
             magnifySynthCtrl_ = false;
         }
@@ -297,7 +303,7 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
         const uint8_t codeLen = data[3];
         if (codeLen == 0 || len != static_cast<size_t>(4u + codeLen)) return;
         std::string_view code(reinterpret_cast<const char*>(data + 4), codeLen);
-        handleKey(code, tag == 0x05);
+        handleKey(code, tag == 0x05, tag == 0x05 && data[2] != 0);
         break;
     }
     case 0x07: { // text: type(u8=7), byteLen(u16le), utf8(text)
