@@ -627,6 +627,7 @@ function startViewer() {
     mode: () => (prefs?.touch === 'direct' ? 'direct' : 'mouse'),
     getHost,
     getSwapCtrlCmd,
+    getMacroConfig: () => prefs?.macro,
     send: (data) => getCurrent()?.sendInput(data) ?? false,
     cancelPending: () => getCurrent()?.sendInput.cancelPending?.(),
     onBeforePaste: transfer.syncClipboardBeforePaste,

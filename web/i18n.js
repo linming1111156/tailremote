@@ -1,4 +1,4 @@
-export const I18N_VERSION = '7b5fcc04e517';
+export const I18N_VERSION = 'macro-shortcuts-20261222';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -78,6 +78,7 @@ const EN_DICT = {
   "toolbar.stream": "Stream",
   "toolbar.streamTitle": "Stream & connection",
   "toolbar.sound": "Sound",
+  "toolbar.hotkeys": "Hotkeys",
   "recording.start": "Start episode recording",
   "recording.stop": "Stop episode recording",
   "recording.disabled": "Allow recording in the Windows host app",
@@ -106,6 +107,21 @@ const EN_DICT = {
   "panel.auto": "Maxxing",
   "panel.dataSaver": "Data Saver",
   "panel.streamModeDesc": "Sharp image with best smoothness when possible. Data Saver uses less bandwidth.",
+  "macro.title": "Key sequence",
+  "macro.description": "Hold the trigger key to run the sequence. Repeats run one at a time after the current sequence finishes.",
+  "macro.enabled": "Enable",
+  "macro.trigger": "Trigger",
+  "macro.sequence": "Sequence",
+  "macro.recordTrigger": "Record key",
+  "macro.pressKey": "Press a key…",
+  "macro.recordSequence": "Record",
+  "macro.finish": "Finish",
+  "macro.pressSequence": "Press keys, then finish",
+  "macro.unset": "Not set",
+  "macro.delay": "Random delay",
+  "macro.delayMin": "Minimum delay in milliseconds",
+  "macro.delayMax": "Maximum delay in milliseconds",
+  "macro.ms": "ms",
   "panel.statsHud": "Stats HUD",
   "panel.off": "Off",
   "panel.on": "On",

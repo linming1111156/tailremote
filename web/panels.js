@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { displayModeControls, getDisplayModeVersion, resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { localizeError, t } from './i18n.js';
 import { el, formatNetworkPath, renderStreamPanel, segmentedField } from './panel-stream.js';
+import { renderHotkeyPanel } from './panel-hotkeys.js';
 
 export { formatNetworkPath };
 
@@ -135,6 +136,7 @@ export function installPanels({
 
   function closePanel() {
     if (!panel.open) return;
+    input?.cancelMacroCapture?.();
     disposeModes();
     panel.close();
   }
@@ -166,6 +168,7 @@ export function installPanels({
   panel.addEventListener('close', () => {
     if (panel.open) return;
     delete panel.dataset.kind;
+    input?.cancelMacroCapture?.();
     disposeModes();
     syncDataSaverUi = null;
     syncOpenDisplayPanel = null;
@@ -508,6 +511,12 @@ export function installPanels({
     });
     syncDataSaverUi = streamPanel.syncDataSaverUi;
     disposeStream = streamPanel.dispose;
+  };
+
+  $('hotkeysButton').onclick = () => {
+    const trigger = $('hotkeysButton');
+    if (!openPanel(t('toolbar.hotkeys'), trigger, 'hotkeys')) return;
+    renderHotkeyPanel({ content, input, getPrefs, save });
   };
 
   return { closePanel, openDisplayPanel, refreshUpdate, setDataSaver };

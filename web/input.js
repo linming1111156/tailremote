@@ -9,7 +9,7 @@ export { canSwapCtrlCmd };
 const buttonBits = [1, 4, 2, 8, 16];
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, getMacroConfig, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
   const rawTransmit = send;
   let wireButtons = 0;
   let flushPendingTapRef = null;
@@ -43,6 +43,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
     const tail = pendingInput;
     tail.finally(() => { if (pendingInput === tail) pendingInput = null; });
+    return tail;
   }
   function commitTap(tap, emitTap) {
     if (!tap) return;
@@ -209,6 +210,76 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
   }
   let onModifiersChange = null;
+  let macroTriggerHeld = false;
+  let macroRunning = false;
+  let macroCapture = null;
+  const suppressedCaptureUps = new Set();
+  const macroModifierCodes = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
+  const normalizedMacroConfig = () => {
+    const value = getMacroConfig?.() || {};
+    const sequence = Array.isArray(value.sequence) ? value.sequence.filter((code) => typeof code === 'string' && code && !macroModifierCodes.has(code)).slice(0, 12) : [];
+    const min = Math.max(0, Math.min(5000, Number(value.delayMinMs) || 0));
+    const max = Math.max(min, Math.min(5000, Number(value.delayMaxMs) || min));
+    return { enabled: Boolean(value.enabled), trigger: typeof value.trigger === 'string' ? value.trigger : '', sequence, delayMinMs: min, delayMaxMs: max };
+  };
+  function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+  async function runMacro() {
+    if (macroRunning) return;
+    const config = normalizedMacroConfig();
+    if (!config.enabled || !config.sequence.length) return;
+    macroRunning = true;
+    try {
+      do {
+        for (let i = 0; i < config.sequence.length; i++) {
+          if (!normalizedMacroConfig().enabled) break;
+          await key('down', config.sequence[i], 0, false);
+          await key('up', config.sequence[i], 0, false);
+          if (i + 1 < config.sequence.length) {
+            const delay = config.delayMinMs + Math.random() * (config.delayMaxMs - config.delayMinMs);
+            await wait(delay);
+          }
+        }
+      } while (macroTriggerHeld && normalizedMacroConfig().enabled);
+    } finally {
+      macroRunning = false;
+      if (macroTriggerHeld && normalizedMacroConfig().enabled) runMacro();
+    }
+  }
+  function captureKey(event) {
+    const raw = rawKeyCode(event);
+    if (!macroCapture && !(event.type === 'keyup' && suppressedCaptureUps.has(raw))) return false;
+    if (!raw) return true;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.type === 'keydown') {
+      suppressedCaptureUps.add(raw);
+      if (!event.repeat && !macroModifierCodes.has(raw)) {
+        if (macroCapture.target === 'trigger') {
+          macroCapture.onCode(raw);
+          macroCapture = null;
+        } else if (!macroCapture.codes.includes(raw)) {
+          macroCapture.codes.push(raw);
+          macroCapture.onCodes([...macroCapture.codes]);
+        }
+      }
+    } else if (suppressedCaptureUps.has(raw)) suppressedCaptureUps.delete(raw);
+    return true;
+  }
+  window.addEventListener('keydown', captureKey, true);
+  window.addEventListener('keyup', captureKey, true);
+  function startMacroCapture(target, onValue) {
+    macroCapture = target === 'sequence'
+      ? { target, codes: [], onCodes: onValue }
+      : { target: 'trigger', onCode: onValue };
+    return () => { if (macroCapture) macroCapture = null; };
+  }
+  function finishMacroCapture() {
+    if (macroCapture?.target !== 'sequence') return null;
+    const codes = [...macroCapture.codes];
+    macroCapture = null;
+    return codes;
+  }
+  function cancelMacroCapture() { macroCapture = null; }
   function wireModMask() {
     let mask = 0;
     for (const code of wireHeld) mask |= modifierBits[code] || 0;
@@ -260,7 +331,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   function key(action, code, flags = 0, repeat = false) {
     flushPendingTapRef?.();
     queuedMove = null;
-    enqueue(() => emitKey(action, code, flags, repeat));
+    return enqueue(() => emitKey(action, code, flags, repeat));
   }
   function consumeLatched() {
     if (!latched.size) return [];
@@ -488,6 +559,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     return matchesResolvedEntry(raw, event, resolvedCodes.get(raw));
   }
   function hardwareKey(event) {
+    if (macroCapture || (event.type === 'keyup' && suppressedCaptureUps.has(rawKeyCode(event)))) {
+      captureKey(event);
+      return;
+    }
     const down = event.type === 'keydown';
     const raw = rawKeyCode(event);
     let code;
@@ -516,6 +591,19 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         code = resolveKeyCode(event);
       }
       if (!code) return;
+    }
+    const macro = normalizedMacroConfig();
+    if (macro.enabled && macro.trigger && code === macro.trigger) {
+      event.preventDefault();
+      if (down) {
+        if (!event.repeat) {
+          macroTriggerHeld = true;
+          runMacro();
+        }
+      } else {
+        macroTriggerHeld = false;
+      }
+      return;
     }
     const rawMods = rawEventModifiers(event);
     const mods = swapEnabled() ? swapModBits(rawMods) : rawMods;
@@ -659,6 +747,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   flushPendingTapRef = flushPendingTap;
 
   function releaseAll(emitWire = true) {
+    macroTriggerHeld = false;
+    macroCapture = null;
+    suppressedCaptureUps.clear();
     cancelPending?.();
     rawTransmit.cancelPending?.();
     cancelSoftKeyboard();
@@ -723,6 +814,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       return frame.top + anchorY * frame.height;
     },
     keyTap,
+    startMacroCapture,
+    finishMacroCapture,
+    cancelMacroCapture,
     keyCombo(modCode, keyCode) {
       const bit = modifierBits[modCode] || 0;
       const consumed = consumeLatched();

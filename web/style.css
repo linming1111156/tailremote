@@ -470,7 +470,8 @@ body.view-mode {
 }
 #toolbar #pinBarButton,
 #toolbar #updateButton,
-#toolbar #recordingButton {
+#toolbar #recordingButton,
+#toolbar #hotkeysButton {
   width: 30px;
   padding: 0;
   justify-content: center;
@@ -1545,6 +1546,16 @@ dialog select:hover {
   border-color: rgba(255, 255, 255, 0.22);
 }
 .displaySection { display: flex; flex-direction: column; gap: 2px; }
+.macroSection { margin: 12px 0 4px; padding: 11px 10px 8px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255,255,255,.035); }
+.macroTitle { font-size: 13.5px; font-weight: 600; color: rgba(244,244,245,.94); }
+.macroSection .sub { margin: 5px 0 7px !important; }
+.macroSection .field { padding: 3px 0; }
+.macroActionRow, .macroDelayRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; }
+.macroValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--faint); }
+.macroButton { flex: none; min-height: 27px; padding: 4px 8px; border-radius: 7px; font-size: 11.5px; }
+.macroDelayInputs { display: inline-flex; align-items: center; gap: 5px; }
+.macroDelayInputs input { width: 48px; height: 27px; padding: 2px 5px; border: 1px solid var(--line); border-radius: 7px; background: rgba(255,255,255,.07); color: var(--ink); font: inherit; font-size: 12px; }
+.macroDash, .macroUnit { color: var(--faint); font-size: 11.5px; }
 .panelDivider {
   height: 1px;
   background: var(--line);
@@ -1855,7 +1866,7 @@ body:not(.touch-mode) .touch-only {
     display: none;
   }
   #toolbar .disp-item { padding: 0 10px; }
-  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton, #toolbar #recordingButton { width: 40px; min-width: 40px; padding: 0; }
+  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton, #toolbar #recordingButton, #toolbar #hotkeysButton { width: 40px; min-width: 40px; padding: 0; }
   #revealBar {
     top: max(8px, env(safe-area-inset-top));
     width: 84px;
