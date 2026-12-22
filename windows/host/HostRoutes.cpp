@@ -13,6 +13,18 @@
 
 namespace tv::host_detail {
 namespace {
+std::string uiPreferenceStorageKey(std::string_view displayId) {
+    if (displayId.empty() || displayId.size() > 128) return {};
+    constexpr char hex[] = "0123456789abcdef";
+    std::string key = "remoteUiPreferences_";
+    key.reserve(key.size() + displayId.size() * 2);
+    for (unsigned char ch : displayId) {
+        key.push_back(hex[ch >> 4]);
+        key.push_back(hex[ch & 0x0f]);
+    }
+    return key;
+}
+
 std::string renderAppleTouchIconPng() {
     HMODULE mod = GetModuleHandleW(nullptr);
     HRSRC grpRes = FindResourceW(mod, MAKEINTRESOURCEW(101), RT_GROUP_ICON);
@@ -395,6 +407,35 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     srv.Get("/api/status", [buildStatusDoc](const Req& r, Res& res){
         auto doc = buildStatusDoc(r);
         reply(res, doc);
+    });
+    srv.Get("/api/ui-preferences", [](const Req& r, Res& res) {
+        const std::string key = uiPreferenceStorageKey(r.get_param_value("display"));
+        if (key.empty()) return replyError(res, "Invalid display", 400);
+        const auto saved = settings::read()[key].str();
+        auto doc = MutJsonDoc::parseObjectOrEmpty(saved);
+        reply(res, doc);
+    });
+    srv.Post("/api/ui-preferences", [](const Req& r, Res& res) {
+        if (r.body.size() > 65536) return replyError(res, "UI preferences are too large", 413);
+        auto bodyDoc = parseBody(r.body);
+        auto body = bodyDoc.root();
+        if (!body.isObject()) return replyError(res, "Invalid UI preferences", 400);
+        const std::string key = uiPreferenceStorageKey(body.str("display"));
+        if (key.empty()) return replyError(res, "Invalid display", 400);
+        bool onlySupportedFields = true;
+        body.forEachObject([&](std::string_view fieldName, JsonVal) {
+            if (fieldName != "display" && fieldName != "macro" && fieldName != "gamepad") onlySupportedFields = false;
+        });
+        if (!onlySupportedFields || (!body["macro"].isNull() && !body["macro"].isObject()) ||
+            (!body["gamepad"].isNull() && !body["gamepad"].isObject())) {
+            return replyError(res, "Invalid UI preferences", 400);
+        }
+        const std::string serialized = bodyDoc.dump();
+        std::string error;
+        if (!settings::update([&](MutJsonVal root) { root.set(key.c_str(), serialized); }, &error)) {
+            return replyError(res, error.empty() ? "Could not save UI preferences" : error, 500);
+        }
+        replyEmpty(res, 204);
     });
     srv.Post("/api/wake", [&, isDirect](const Req& r, Res& res) {
         if (isDirect) return replyError(res, "Tailnet access required.", 403);

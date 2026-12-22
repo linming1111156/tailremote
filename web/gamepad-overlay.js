@@ -136,6 +136,7 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
   }
 
   function releaseAll() {
+    input.setVirtualControlPointerActive?.(false);
     for (const pointer of pointers.values()) if (pointer.mode === 'macro-button') input.stopMacroMapping?.(pointer.macroId);
     for (const state of sequenceStates.values()) { state.held = false; state.cancelled = true; }
     sequenceStates.clear();
@@ -237,6 +238,7 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
   function beginPointer(event, mode, node, extra = {}) {
     node.setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, { mode, node, startX: event.clientX, startY: event.clientY, ...extra });
+    input.setVirtualControlPointerActive?.(true);
   }
 
   joystick.addEventListener('pointerdown', (event) => {
@@ -279,6 +281,11 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
   }
 
   function createButton(buttonConfig) {
+    const { width, height } = stageSize();
+    const minWidth = 44 / width;
+    const maxWidth = Math.min(0.5, 260 / width);
+    const minHeight = 44 / height;
+    const maxHeight = Math.min(0.25, 180 / height);
     const node = document.createElement('div');
     node.className = 'gamepadKey';
     node.dataset.id = buttonConfig.id;
@@ -287,8 +294,8 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     node.setAttribute('aria-label', `${buttonConfig.label}: ${displayCode(buttonConfig.code)}`);
     node.style.left = `${clamp(Number(buttonConfig.x) || 0, 0, 1) * 100}%`;
     node.style.top = `${clamp(Number(buttonConfig.y) || 0, 0, 1) * 100}%`;
-    node.style.width = `${clamp(Number(buttonConfig.w) || 0.08, 0.06, 0.5) * 100}%`;
-    node.style.height = `${clamp(Number(buttonConfig.h) || 0.08, 0.05, 0.25) * 100}%`;
+    node.style.width = `${clamp(Number(buttonConfig.w) || 0.09, minWidth, maxWidth) * 100}%`;
+    node.style.height = `${clamp(Number(buttonConfig.h) || 0.08, minHeight, maxHeight) * 100}%`;
     if (buttonConfig.pill) node.classList.add('pill');
     const label = document.createElement('span');
     label.className = 'gamepadKeyLabel';
@@ -404,6 +411,7 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     const state = pointers.get(event.pointerId);
     if (!state) return;
     pointers.delete(event.pointerId);
+    if (!pointers.size) input.setVirtualControlPointerActive?.(false);
     const value = settings();
     if (state.mode === 'joystick') {
       joystick.classList.remove('active');
@@ -456,9 +464,10 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     const index = value.buttons.length;
     const code = binding.code || binding.codes?.[0];
     if (!cleanCode(code)) return false;
-    value.buttons.push({ id, code, codes: binding.codes || [code], macroId: binding.macroId, mode: binding.mode, label: binding.label, x: 0.72 + (index % 3) * 0.07, y: 0.35 + Math.floor(index / 3) * 0.1, w: 0.09, h: 0.08, pill: false });
+    const button = { id, code, codes: binding.codes || [code], macroId: binding.macroId, mode: binding.mode, label: binding.label, x: 0.72 + (index % 3) * 0.07, y: 0.35 + Math.floor(index / 3) * 0.1, w: 0.09, h: 0.08, pill: false };
+    value.buttons.push(button);
     persist();
-    applyLayout();
+    buttonLayer.append(createButton(button));
     setEditMode(true, false);
     return true;
   }
@@ -577,7 +586,6 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     releaseAll();
     editMode = false;
     applyLayout();
-    persist();
   }
 
   return { releaseAll, renderSettings, setEnabled, setEditMode, sync };

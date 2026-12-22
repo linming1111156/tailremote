@@ -73,6 +73,7 @@ function startViewer() {
   let hideTimer;
   let viewerHz = 60;
   let selectionGeneration = 0;
+  let uiPreferenceSyncQueue = Promise.resolve();
 
   const getHost = () => host;
   const getDisplay = () => display;
@@ -147,6 +148,10 @@ function startViewer() {
     try {
       localStorage.setItem(prefKey(), JSON.stringify(prefs));
     } catch {}
+    const snapshot = JSON.stringify({ display: display.id, macro: prefs.macro ?? null, gamepad: prefs.gamepad ?? null });
+    uiPreferenceSyncQueue = uiPreferenceSyncQueue.catch(() => {}).then(() =>
+      api('/api/ui-preferences', 'POST', JSON.parse(snapshot)).catch(() => {}),
+    );
   }
   const setLabel = (id, text) => {
     const el = $(id);
@@ -422,6 +427,16 @@ function startViewer() {
       const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
+    let sharedUiPreferences = null;
+    try {
+      await uiPreferenceSyncQueue;
+      sharedUiPreferences = await api('/api/ui-preferences?display=' + encodeURIComponent(display.id));
+    } catch {}
+    if (!isSelectionCurrent(generation)) return;
+    if (sharedUiPreferences && typeof sharedUiPreferences === 'object') {
+      if (Object.prototype.hasOwnProperty.call(sharedUiPreferences, 'macro')) saved.macro = sharedUiPreferences.macro;
+      if (Object.prototype.hasOwnProperty.call(sharedUiPreferences, 'gamepad')) saved.gamepad = sharedUiPreferences.gamepad;
+    }
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
@@ -431,6 +446,7 @@ function startViewer() {
     }
     prefs.hdr = Boolean(prefs.hdr);
     gamepadOverlay?.sync?.();
+    if (sharedUiPreferences && typeof sharedUiPreferences === 'object') save();
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';

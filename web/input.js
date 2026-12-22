@@ -186,6 +186,12 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     buttons: 0,
     latched: new Set(),
   };
+  let virtualControlPointerActive = false;
+  let virtualControlMouseSuppressionUntil = 0;
+  const isVirtualControlMouseEvent = (event) =>
+    virtualControlPointerActive ||
+    Boolean(event.sourceCapabilities?.firesTouchEvents) ||
+    performance.now() < virtualControlMouseSuppressionUntil;
   let lastClick = { button: -1, count: 0 };
   const held = new Set();
   const wireHeld = new Set();
@@ -475,6 +481,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
 
   stage.addEventListener('mousedown', (event) => {
+    if (isVirtualControlMouseEvent(event)) { event.preventDefault(); event.stopImmediatePropagation(); return; }
     reconcileButtons(event);
     if (event.button === 3 || event.button === 4) event.preventDefault();
     const p = pointAt(event.clientX, event.clientY);
@@ -485,6 +492,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     pointer('down', event.button, modifiers(event), event.detail);
   });
   window.addEventListener('mousemove', (event) => {
+    if (isVirtualControlMouseEvent(event)) { event.stopImmediatePropagation(); return; }
     updateHudAvoidance(event.clientX, event.clientY);
     reconcileButtons(event);
     if (!state.buttons && !stage.contains(event.target)) return;
@@ -495,6 +503,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   });
   document.addEventListener('mouseleave', () => clearHudAvoidance());
   window.addEventListener('mouseup', (event) => {
+    if (isVirtualControlMouseEvent(event)) { event.preventDefault(); event.stopImmediatePropagation(); return; }
     const bit = buttonBits[event.button];
     if (!bit || !(state.buttons & bit)) {
       if ((event.button === 3 || event.button === 4) && (event.target === stage || stage.contains(event.target))) {
@@ -881,6 +890,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       return frame.top + anchorY * frame.height;
     },
     keyTap,
+    setVirtualControlPointerActive(active) {
+      virtualControlPointerActive = Boolean(active);
+      if (!virtualControlPointerActive) virtualControlMouseSuppressionUntil = performance.now() + 300;
+    },
     virtualKeyDown(code) {
       if (!code || virtualHeld.has(code)) return false;
       virtualHeld.add(code);
