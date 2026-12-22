@@ -2,6 +2,7 @@
 #include "DisplayModes.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
+#include "SettingsStore.h"
 #include "VirtualDisplay.h"
 #include "WakeOnLAN.h"
 #include "WinFs.h"

@@ -101,11 +101,7 @@ EpisodeRecorder::EpisodeRecorder() : startHostNs_(steadyNowNs()) {
     frames_ << "{\"type\":\"schema\",\"timestamp_unit\":\"ns_from_episode_start\",\"segment_duration_ms\":3000}\n";
     events_ << "{\"type\":\"schema\",\"timestamp_unit\":\"ns_from_episode_start\",\"segment_duration_ms\":3000}\n";
     writeDiagnosticLocked("info", "episode_started", "Recording files opened");
-    try {
-        monitorThread_ = std::jthread([this](std::stop_token stop) { monitorVideo(stop); });
-    } catch (...) {
-        writeDiagnosticLocked("error", "video_monitor_start_failed", "Could not start the recording health monitor");
-    }
+    monitorThread_ = std::jthread([this](std::stop_token stop) { monitorVideo(stop); });
 }
 
 EpisodeRecorder::~EpisodeRecorder() {
