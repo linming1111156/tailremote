@@ -186,11 +186,47 @@ function startViewer() {
     button.title = label;
   }
 
+  const recordingIntentKey = 'tailremote.recordingIntent';
+  const recordingIntentMaxAgeMs = 30 * 60 * 1000;
+  function saveRecordingIntent() {
+    if (!display) return;
+    try {
+      localStorage.setItem(recordingIntentKey, JSON.stringify({ displayId: display.id, expiresAt: Date.now() + recordingIntentMaxAgeMs }));
+    } catch {}
+  }
+  function clearRecordingIntent() {
+    try { localStorage.removeItem(recordingIntentKey); } catch {}
+  }
+  function shouldResumeRecording(activeSession) {
+    let intent;
+    try { intent = JSON.parse(localStorage.getItem(recordingIntentKey) || 'null'); } catch {}
+    if (!intent || intent.displayId !== display?.id || Number(intent.expiresAt) < Date.now()) {
+      clearRecordingIntent();
+      return false;
+    }
+    if (!activeSession?.recordingAllowed || activeSession.recording || activeSession.recordingPending || activeSession.recordingResumeRequested) return false;
+    if (activeSession.pc?.connectionState !== 'connected') return false;
+    activeSession.recordingResumeRequested = true;
+    activeSession.recordingPending = activeSession.sendRaw(JSON.stringify({ type: 'recording-start' }));
+    if (!activeSession.recordingPending) {
+      activeSession.recordingResumeRequested = false;
+      return false;
+    }
+    refreshRecordingButton(activeSession);
+    return true;
+  }
+
   $('recordingButton').onclick = () => {
     const activeSession = getCurrent();
     if (!activeSession || !activeSession.recordingAllowed) return;
     const type = activeSession.recording ? 'recording-stop' : 'recording-start';
     if (!activeSession.sendRaw(JSON.stringify({ type }))) return;
+    if (type === 'recording-start') {
+      saveRecordingIntent();
+      activeSession.recordingResumeRequested = true;
+    } else {
+      clearRecordingIntent();
+    }
     $('recordingButton').disabled = true;
     activeSession.recordingPending = true;
   };
@@ -566,7 +602,17 @@ function startViewer() {
     getTransfer: () => transfer,
     getOverlay: () => overlay,
   });
-  session.setRecordingStateHandler((activeSession) => refreshRecordingButton(activeSession));
+  session.setRecordingStateHandler((activeSession) => {
+    if (activeSession?.recordingResumeRequested) {
+      const startWasAccepted = activeSession.recording;
+      activeSession.recordingResumeRequested = false;
+      if (!startWasAccepted) clearRecordingIntent();
+    }
+    if (activeSession?.recordingAllowed === false) clearRecordingIntent();
+    else if (activeSession?.recording) saveRecordingIntent();
+    else if (shouldResumeRecording(activeSession)) return;
+    refreshRecordingButton(activeSession);
+  });
   refreshRecordingButton();
   overlay = initOverlay({
     getHost,
@@ -724,6 +770,7 @@ function startViewer() {
 
   window.addEventListener('popstate', load);
   window.addEventListener('pagehide', () => {
+    if (getCurrent()?.recording) saveRecordingIntent();
     beginSelection();
     session.retireOnPageHide();
   });
