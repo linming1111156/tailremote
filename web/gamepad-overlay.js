@@ -66,6 +66,7 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
   const activeCodes = new Set();
   const pointers = new Map();
   const sequenceStates = new Map();
+  const repeatTimers = new Map();
   let config;
   let editMode = false;
 
@@ -92,14 +93,43 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     return config;
   }
 
+  function stopRepeat(code) {
+    const state = repeatTimers.get(code);
+    if (!state) return;
+    clearTimeout(state.delayTimer);
+    if (state.intervalTimer) clearInterval(state.intervalTimer);
+    repeatTimers.delete(code);
+  }
+
+  function startRepeat(code) {
+    if (repeatTimers.has(code)) return;
+    const timing = input.getVirtualRepeatTiming?.() || { delayMs: 500, intervalMs: 33 };
+    const state = { delayTimer: 0, intervalTimer: 0 };
+    state.delayTimer = setTimeout(() => {
+      if (!activeCodes.has(code)) { stopRepeat(code); return; }
+      input.virtualKeyRepeat?.(code);
+      state.intervalTimer = setInterval(() => {
+        if (activeCodes.has(code)) input.virtualKeyRepeat?.(code);
+        else stopRepeat(code);
+      }, Math.max(20, Math.min(250, Number(timing.intervalMs) || 33)));
+    }, Math.max(200, Math.min(1800, Number(timing.delayMs) || 500)));
+    repeatTimers.set(code, state);
+  }
+
   function setSource(id, codes) {
     if (codes?.length) sources.set(id, new Set(codes));
     else sources.delete(id);
     const next = new Set();
     for (const values of sources.values()) for (const code of values) next.add(code);
     const sends = [];
-    for (const code of activeCodes) if (!next.has(code)) sends.push(input.virtualKeyUp(code));
-    for (const code of next) if (!activeCodes.has(code)) sends.push(input.virtualKeyDown(code));
+    for (const code of activeCodes) if (!next.has(code)) {
+      stopRepeat(code);
+      sends.push(input.virtualKeyUp(code));
+    }
+    for (const code of next) if (!activeCodes.has(code)) {
+      sends.push(input.virtualKeyDown(code));
+      startRepeat(code);
+    }
     activeCodes.clear();
     for (const code of next) activeCodes.add(code);
     return Promise.all(sends.map((send) => Promise.resolve(send)));
@@ -110,7 +140,10 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
     for (const state of sequenceStates.values()) { state.held = false; state.cancelled = true; }
     sequenceStates.clear();
     sources.clear();
-    for (const code of activeCodes) input.virtualKeyUp(code);
+    for (const code of activeCodes) {
+      stopRepeat(code);
+      input.virtualKeyUp(code);
+    }
     activeCodes.clear();
     pointers.clear();
     joystick.classList.remove('active');

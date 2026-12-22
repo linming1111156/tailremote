@@ -213,6 +213,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   let onModifiersChange = null;
   const macroRuntime = new Map();
   let macroCapture = null;
+  let virtualRepeatDelayMs = 500;
+  let virtualRepeatIntervalMs = 33;
+  const physicalDownAt = new Map();
+  const physicalRepeatAt = new Map();
   const suppressedCaptureUps = new Set();
   const macroModifierCodes = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
   function macroMappings() {
@@ -326,7 +330,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     for (const code of wireHeld) mask |= modifierBits[code] || 0;
     return mask;
   }
-  function emitKey(action, code, flags = 0, repeat = false) {
+  function emitKey(action, code, flags = 0, repeat = false, virtualHold = false) {
     if (!code || code === 'Unidentified') return false;
     const bit = modifierBits[code] || 0;
     const caps = flags & 16;
@@ -334,7 +338,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (!wireHeld.has(code)) return false;
       wireHeld.delete(code);
       const outMods = wireModMask() | caps;
-      const ok = transmit({ type: 'key', action: 'up', code, modifiers: outMods, repeat: false });
+      const ok = transmit({ type: 'key', action: 'up', code, modifiers: outMods, repeat: false, virtualHold });
       if (ok === false) {
         wireHeld.clear();
         return false;
@@ -342,7 +346,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       return true;
     }
     const outMods = (bit ? (wireModMask() | bit) : (wireModMask() | (flags & 0x0f))) | caps;
-    const ok = transmit({ type: 'key', action: 'down', code, modifiers: outMods, repeat: Boolean(repeat) });
+    const ok = transmit({ type: 'key', action: 'down', code, modifiers: outMods, repeat: Boolean(repeat), virtualHold });
     if (ok === false) {
       wireHeld.clear();
       return false;
@@ -369,10 +373,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     const flags = rawEventModifiers(event);
     return swapEnabled() ? swapModBits(flags) : flags;
   }
-  function key(action, code, flags = 0, repeat = false) {
+  function key(action, code, flags = 0, repeat = false, virtualHold = false) {
     flushPendingTapRef?.();
     queuedMove = null;
-    return enqueue(() => emitKey(action, code, flags, repeat));
+    return enqueue(() => emitKey(action, code, flags, repeat, virtualHold));
   }
   function consumeLatched() {
     if (!latched.size) return [];
@@ -633,6 +637,28 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       }
       if (!code) return;
     }
+    const physicalNow = performance.now();
+    if (down && !event.repeat) {
+      physicalDownAt.set(code, physicalNow);
+      physicalRepeatAt.delete(code);
+    } else if (down && event.repeat) {
+      const startedAt = physicalDownAt.get(code);
+      const previousRepeatAt = physicalRepeatAt.get(code);
+      if (startedAt !== undefined) {
+        if (previousRepeatAt === undefined) {
+          virtualRepeatDelayMs = Math.max(200, Math.min(1800, physicalNow - startedAt));
+        } else {
+          const interval = physicalNow - previousRepeatAt;
+          if (interval >= 20 && interval <= 250) {
+            virtualRepeatIntervalMs = Math.max(20, Math.min(250, virtualRepeatIntervalMs * 0.65 + interval * 0.35));
+          }
+        }
+        physicalRepeatAt.set(code, physicalNow);
+      }
+    } else {
+      physicalDownAt.delete(code);
+      physicalRepeatAt.delete(code);
+    }
     const matchingMacros = macroMappings().filter((mapping) => mapping.enabled && mapping.trigger === code);
     const activeMacroTrigger = [...macroRuntime.values()].some((state) => state.trigger === code);
     if (matchingMacros.length || activeMacroTrigger) {
@@ -858,12 +884,19 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     virtualKeyDown(code) {
       if (!code || virtualHeld.has(code)) return false;
       virtualHeld.add(code);
-      return key('down', code, 0, false);
+      return key('down', code, 0, false, true);
     },
     virtualKeyUp(code) {
       if (!virtualHeld.has(code)) return false;
       virtualHeld.delete(code);
-      return key('up', code, 0, false);
+      return key('up', code, 0, false, true);
+    },
+    virtualKeyRepeat(code) {
+      if (!code || !virtualHeld.has(code)) return false;
+      return key('down', code, 0, true, true);
+    },
+    getVirtualRepeatTiming() {
+      return { delayMs: Math.round(virtualRepeatDelayMs), intervalMs: Math.round(virtualRepeatIntervalMs) };
     },
     startMacroMapping(id) {
       const mapping = macroMappings().find((item) => item.id === id && item.enabled && item.trigger && item.actions.length);

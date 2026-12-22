@@ -331,7 +331,7 @@ export function inputSender(channel, mouseChannel) {
     if (written === 0) return;
     keyBytes[0] = event.action === 'down' ? BIN_KEY_DOWN : BIN_KEY_UP;
     keyBytes[1] = (event.modifiers || 0) & 0xff;
-    keyBytes[2] = event.repeat ? 1 : 0;
+    keyBytes[2] = event.virtualHold ? 2 : event.repeat ? 1 : 0;
     keyBytes[3] = written;
     channel.send(keyBytes.subarray(0, 4 + written));
   }
