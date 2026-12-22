@@ -71,8 +71,8 @@ std::vector<uint8_t> makeBinaryMagnify(uint8_t phase, bool hasPos, uint16_t x, u
     return buf;
 }
 
-void sendBinKey(Input& input, bool down, std::string_view code) {
-    auto buf = makeBinaryKey(down, code);
+void sendBinKey(Input& input, bool down, std::string_view code, uint8_t repeat = 0) {
+    auto buf = makeBinaryKey(down, code, 0, repeat);
     input.receiveBinary(buf.data(), buf.size());
 }
 
@@ -215,13 +215,25 @@ void testHeldKeysRepeatReleaseAndMalformed() {
     input.receiveBinary(nullptr, 0);
     CHECK(sink.events.empty());
 
-    // Enter and NumpadEnter are tracked independently; repeat keydown passes through;
-    // duplicate keyup is suppressed.
+    // Enter and NumpadEnter are tracked independently; flagged repeat keydown
+    // passes through, while duplicate keyup is suppressed.
     sendBinKey(input, true, "Enter");
-    sendBinKey(input, true, "Enter"); // repeat
+    sendBinKey(input, true, "Enter", 1); // repeat
     sendBinKey(input, true, "NumpadEnter");
     sendBinKey(input, false, "Enter");
     sendBinKey(input, false, "Enter"); // duplicate up -> suppressed
+    CHECK(sink.events.size() == 4);
+
+    // A new non-repeat keydown while the host still considers the key held
+    // repairs a lost keyup with an up/down pair.
+    sink.clear();
+    sendBinKey(input, true, "KeyW");
+    sendBinKey(input, true, "KeyW");
+    CHECK(sink.events.size() == 3);
+    CHECK((sink.events[0].ki.dwFlags & KEYEVENTF_KEYUP) == 0);
+    CHECK((sink.events[1].ki.dwFlags & KEYEVENTF_KEYUP) != 0);
+    CHECK((sink.events[2].ki.dwFlags & KEYEVENTF_KEYUP) == 0);
+    sendBinKey(input, false, "KeyW");
     CHECK(sink.events.size() == 4);
 
     // Hold AltRight (extended), IntlBackslash (non-extended), Pause (VK_PAUSE), Lang1 (VK_HANGUL), Lang2 (VK_HANJA) and call release()
