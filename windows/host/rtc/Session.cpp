@@ -224,10 +224,8 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
     }
     auto pipeline = std::make_unique<VideoPipeline>(
         display_, stats, codec, h264Profile, fitPolicy, initialRate,
-        [this](const EncodedPacket& p, uint32_t rtpTs90k) {
+        [this](const EncodedPacket& p, uint32_t rtpTs90k, int64_t hostTimestampNs) {
             if (!transport_ || !p.data || p.size == 0) return;
-            const auto now = std::chrono::steady_clock::now().time_since_epoch();
-            const auto hostTimestampNs = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count();
             recordVideoPacket(p, hostTimestampNs);
             tailrtc_video_frame_t vf{};
             vf.codec = negotiatedCodec_;
