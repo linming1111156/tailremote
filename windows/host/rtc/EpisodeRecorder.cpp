@@ -166,7 +166,8 @@ void EpisodeRecorder::appendInputPacket(const uint8_t* data, size_t size) {
     const uint8_t op = data[0];
     if (!((op == 0x01 && size == 10) || ((op == 0x02 || op == 0x03) && size == 11) ||
           (op == 0x04 && size == 15) || ((op == 0x05 || op == 0x06) && size >= 5 &&
-                                         size == size_t(4 + data[3]) && data[3] > 0))) return;
+                                         size == size_t(4 + data[3]) && data[3] > 0) ||
+          (op == 0x07 && size >= 4 && u16le(data + 1) > 0 && size == size_t(3 + u16le(data + 1))))) return;
     if (op == 0x04 && (!std::isfinite(f32le(data + 7)) || !std::isfinite(f32le(data + 11)))) return;
     const int64_t t = relativeNs(steadyNowNs());
     std::lock_guard lock(mutex_);
@@ -211,6 +212,9 @@ void EpisodeRecorder::appendInputPacket(const uint8_t* data, size_t size) {
             << "\",\"modifiers\":" << unsigned(data[1]) << ",\"repeat\":" << (data[2] ? "true" : "false")
             << ",\"code\":";
         jsonString(out, std::string_view(reinterpret_cast<const char*>(data + 4), data[3]));
+    } else if (op == 0x07) {
+        out << "\"type\":\"text\",\"text\":";
+        jsonString(out, std::string_view(reinterpret_cast<const char*>(data + 3), u16le(data + 1)));
     } else {
         return;
     }

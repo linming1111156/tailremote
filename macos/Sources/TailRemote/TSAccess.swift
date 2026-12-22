@@ -104,6 +104,7 @@ struct TSAccess: Sendable {
 
     struct Node: Sendable {
         let ID: String
+        let HostName: String?
         let DNSName: String
         let OS: String
         let Online: Bool
@@ -119,6 +120,7 @@ struct TSAccess: Sendable {
                   let os = dict["OS"] as? String,
                   let online = JSONObject.bool(dict, "Online") else { return nil }
             self.ID = id
+            self.HostName = dict["HostName"] as? String
             self.DNSName = dns
             self.OS = os
             self.Online = online
@@ -265,6 +267,15 @@ struct TSAccess: Sendable {
             return hasValidTailscaleAppSignature(at: resolved)
         }
         return true
+    }
+
+    static func isInstalled(candidates: [String] = defaultCandidatePaths) -> Bool {
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            if isTrustedExecutable(at: path) {
+                return true
+            }
+        }
+        return false
     }
 
     static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {

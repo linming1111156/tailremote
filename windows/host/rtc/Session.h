@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace tv {
 struct Rtc {
@@ -69,6 +70,8 @@ public:
     void sendMessage(const std::string& text);
     void stopRecordingForPolicy();
     void sendRecordingPolicyState();
+    void sendBinary(const uint8_t* data, size_t len);
+    void sendBinary(const std::vector<uint8_t>& data);
 
 private:
     friend struct SessionBitrateTestAccess;
