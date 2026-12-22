@@ -1,4 +1,4 @@
-export const I18N_VERSION = 'gamepad-hotkey-bind-20261222';
+export const I18N_VERSION = 'gamepad-hotkey-local-fallback-20261222';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -318,9 +318,18 @@ function fetchPack(lang) {
       if (controller) {
         timer = setTimeout(() => controller.abort(), resolveTimeoutMs());
       }
-      const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
-      if (!res || !res.ok) return null;
-      return validatePack(await res.json());
+      const options = controller ? { signal: controller.signal } : undefined;
+      const localUrl = new URL('./i18n/' + encodeURIComponent(lang) + '.json', import.meta.url);
+      const [remotePack, localPack] = await Promise.all([
+        fetch(url, options).then((res) => res?.ok ? res.json() : null).then(validatePack).catch(() => null),
+        fetch(localUrl, options).then((res) => res?.ok ? res.json() : null).then(validatePack).catch(() => null),
+      ]);
+      if (!remotePack && !localPack) return null;
+      const merged = { ...(localPack || {}), ...(remotePack || {}) };
+      for (const [key, value] of Object.entries(localPack || {})) {
+        if (key.startsWith('macro.') || key.startsWith('gamepad.')) merged[key] = value;
+      }
+      return validatePack(merged);
     } catch {
       return null;
     } finally {

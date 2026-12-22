@@ -49,6 +49,7 @@ const DEFAULTS = {
   view: 'fit',
   hud: false,
   hdr: false,
+  macro: null,
   gamepad: null,
 };
 

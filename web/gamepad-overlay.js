@@ -573,7 +573,12 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
   toggle.addEventListener('click', () => setEnabled(!settings()?.enabled));
   onLanguageChange(() => applyLayout());
   sync();
-  function sync() { releaseAll(); editMode = false; applyLayout(); }
+  function sync() {
+    releaseAll();
+    editMode = false;
+    applyLayout();
+    persist();
+  }
 
   return { releaseAll, renderSettings, setEnabled, setEditMode, sync };
 }
