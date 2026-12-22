@@ -13,6 +13,8 @@
 
 namespace tv::host_detail {
 namespace {
+constexpr const char* kSharedUiPreferenceStorageKey = "remoteUiPreferences";
+
 std::string uiPreferenceStorageKey(std::string_view displayId) {
     if (displayId.empty() || displayId.size() > 128) return {};
     constexpr char hex[] = "0123456789abcdef";
@@ -409,9 +411,19 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         reply(res, doc);
     });
     srv.Get("/api/ui-preferences", [](const Req& r, Res& res) {
-        const std::string key = uiPreferenceStorageKey(r.get_param_value("display"));
-        if (key.empty()) return replyError(res, "Invalid display", 400);
-        const auto saved = settings::read()[key].str();
+        const std::string displayKey = uiPreferenceStorageKey(r.get_param_value("display"));
+        if (displayKey.empty()) return replyError(res, "Invalid display", 400);
+        const auto allSettings = settings::read();
+        auto saved = allSettings[kSharedUiPreferenceStorageKey].str();
+        // Older builds stored these preferences per display. Use that value
+        // once as a fallback, then writes migrate it to the shared host key.
+        if (saved.empty()) saved = allSettings[displayKey].str();
+        if (saved.empty()) {
+            constexpr std::string_view legacyPrefix = "remoteUiPreferences_";
+            allSettings.root().forEachObject([&](std::string_view key, JsonVal value) {
+                if (saved.empty() && key.starts_with(legacyPrefix)) saved = value.str();
+            });
+        }
         auto doc = MutJsonDoc::parseObjectOrEmpty(saved);
         reply(res, doc);
     });
@@ -420,8 +432,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto bodyDoc = parseBody(r.body);
         auto body = bodyDoc.root();
         if (!body.isObject()) return replyError(res, "Invalid UI preferences", 400);
-        const std::string key = uiPreferenceStorageKey(body.str("display"));
-        if (key.empty()) return replyError(res, "Invalid display", 400);
+        if (uiPreferenceStorageKey(body.str("display")).empty()) return replyError(res, "Invalid display", 400);
         bool onlySupportedFields = true;
         body.forEachObject([&](std::string_view fieldName, JsonVal) {
             if (fieldName != "display" && fieldName != "macro" && fieldName != "gamepad") onlySupportedFields = false;
@@ -432,7 +443,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         }
         const std::string serialized = bodyDoc.dump();
         std::string error;
-        if (!settings::update([&](MutJsonVal root) { root.set(key.c_str(), serialized); }, &error)) {
+        if (!settings::update([&](MutJsonVal root) { root.set(kSharedUiPreferenceStorageKey, serialized); }, &error)) {
             return replyError(res, error.empty() ? "Could not save UI preferences" : error, 500);
         }
         replyEmpty(res, 204);

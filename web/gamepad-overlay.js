@@ -70,6 +70,16 @@ export function installGamepadOverlay({ stage, input, getPrefs, save }) {
   let config;
   let editMode = false;
 
+  // iPad Safari also emits legacy touch events for Pointer Events. Keep those
+  // touches inside the overlay so input-touch.js cannot interpret joystick
+  // movement as remote mouse movement.
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+    overlay.addEventListener(type, (event) => {
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+    }, { capture: true, passive: false });
+  }
+
   function settings() {
     const prefs = getPrefs();
     if (!prefs) return null;
