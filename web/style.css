@@ -471,11 +471,18 @@ body.view-mode {
 #toolbar #pinBarButton,
 #toolbar #updateButton,
 #toolbar #recordingButton,
-#toolbar #hotkeysButton {
+#toolbar #hotkeysButton,
+#toolbar #gamepadButton,
+#toolbar #gamepadSettingsButton {
   width: 30px;
   padding: 0;
   justify-content: center;
   position: relative;
+}
+#toolbar #gamepadButton[aria-pressed='true'] {
+  color: #bfdbfe;
+  background: rgba(59, 130, 246, 0.2);
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.2);
 }
 #toolbar #updateButton {
   color: #86efac;
@@ -631,6 +638,120 @@ body.view-mode {
   transform: rotate(35deg);
   transition: transform 0.18s ease;
 }
+#gamepadOverlay {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  touch-action: none;
+}
+#gamepadOverlay[hidden] { display: none; }
+.gamepadJoystick {
+  position: absolute;
+  display: block;
+  border-radius: 50%;
+  isolation: isolate;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  background:
+    radial-gradient(ellipse at 30% 16%, rgba(255,255,255,.18), rgba(225,234,251,.07) 30%, transparent 58%),
+    radial-gradient(circle at 50% 52%, rgba(89,108,145,.12), rgba(30,36,49,.25) 76%, rgba(218,228,248,.16));
+  border: 1px solid rgba(248,250,255,.48);
+  box-shadow: 0 0 0 1px rgba(77,143,255,.62), 0 0 0 4px rgba(63,132,255,.13), 0 0 20px 4px rgba(44,117,255,.22), inset 0 1px 0 rgba(255,255,255,.2), inset 0 -12px 24px rgba(4,7,12,.14), 0 12px 34px rgba(0,0,0,.34);
+  -webkit-backdrop-filter: blur(5px) saturate(1.2);
+  backdrop-filter: blur(5px) saturate(1.2);
+}
+.gamepadJoystick::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border: 1px solid rgba(255,255,255,.24);
+  border-radius: inherit;
+  box-shadow: inset 0 1px 3px rgba(255,255,255,.22), inset 0 -1px 3px rgba(5,8,14,.1);
+  pointer-events: none;
+}
+.gamepadJoystick::after {
+  content: "";
+  position: absolute;
+  inset: 5%;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 46%, transparent 48%, rgba(255,255,255,.035) 82%, rgba(72,98,157,.05));
+  pointer-events: none;
+}
+.gamepadJoystick.active { filter: brightness(1.035); }
+.gamepadJoystick.editing { outline: 1px dashed rgba(191,219,254,.7); outline-offset: 8px; cursor: move; }
+.gamepadArrow {
+  position: absolute;
+  z-index: 1;
+  width: 10%;
+  height: 10%;
+  fill: rgba(255,255,255,.91);
+  filter: drop-shadow(0 1px 2px rgba(45,57,88,.38)) drop-shadow(0 0 3px rgba(255,255,255,.34));
+  pointer-events: none;
+}
+.gamepadArrow.up { top: 12%; left: 50%; transform: translateX(-50%); }
+.gamepadArrow.down { bottom: 12%; left: 50%; transform: translateX(-50%) rotate(180deg); }
+.gamepadArrow.left { left: 12%; top: 50%; transform: translateY(-50%) rotate(-90deg); }
+.gamepadArrow.right { right: 12%; top: 50%; transform: translateY(-50%) rotate(90deg); }
+.gamepadKnob {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 50%;
+  width: 45%;
+  height: 45%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.58);
+  background: radial-gradient(ellipse at 31% 20%, rgba(255,255,255,.2), rgba(238,243,255,.08) 40%, transparent 66%), linear-gradient(145deg, rgba(215,226,249,.2), rgba(50,60,83,.16));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), inset 0 -5px 12px rgba(5,8,14,.12), 0 5px 16px rgba(0,0,0,.2), 0 0 0 1px rgba(255,255,255,.12);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  transition: left .12s cubic-bezier(.2,.8,.2,1), top .12s cubic-bezier(.2,.8,.2,1), box-shadow .15s ease;
+  pointer-events: none;
+}
+.gamepadJoystick.active .gamepadKnob { transition: none; box-shadow: inset 0 1px 2px rgba(255,255,255,.3), 0 7px 18px rgba(0,0,0,.22), 0 0 10px rgba(100,160,255,.16); }
+.gamepadResize, .gamepadDelete, .gamepadKeyResize {
+  position: absolute;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: rgba(255,255,255,.94);
+  background: rgba(24,25,30,.9);
+  border: 1px solid rgba(255,255,255,.5);
+  box-shadow: 0 4px 12px rgba(0,0,0,.34);
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(.78);
+  transition: opacity .12s ease, transform .12s ease, background .12s ease;
+  touch-action: none;
+}
+.gamepadResize { right: -8px; bottom: -8px; width: 27px; height: 27px; border-radius: 50%; cursor: nwse-resize; }
+.gamepadResize svg { width: 14px; height: 14px; }
+.gamepadJoystick.editing .gamepadResize { opacity: 1; pointer-events: auto; transform: scale(1); }
+.gamepadKey { position: absolute; display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0 10px; border-radius: 50%; color: rgba(255,255,255,.94); background: rgba(18,18,22,.4); border: 1px solid rgba(255,255,255,.3); box-shadow: 0 8px 24px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.18); -webkit-backdrop-filter: blur(8px) saturate(140%); backdrop-filter: blur(8px) saturate(140%); pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+.gamepadKey.pill { border-radius: 999px; }
+.gamepadKey.active { background: rgba(59,130,246,.38); border-color: rgba(191,219,254,.68); box-shadow: 0 0 18px rgba(59,130,246,.25), inset 0 1px 0 rgba(255,255,255,.28); }
+.gamepadKey.editing { outline: 1px dashed rgba(191,219,254,.72); outline-offset: 3px; cursor: move; }
+.gamepadKeyLabel { pointer-events: none; font-size: 12px; font-weight: 600; letter-spacing: .035em; line-height: 1; }
+.gamepadKey.editing .gamepadDelete, .gamepadKey.editing .gamepadKeyResize { opacity: 1; pointer-events: auto; transform: scale(1); }
+.gamepadDelete, .gamepadKeyResize { width: 21px; height: 21px; border-radius: 50%; }
+.gamepadDelete { top: -7px; right: -7px; }
+.gamepadKeyResize { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.gamepadDelete svg, .gamepadKeyResize svg { width: 11px; height: 11px; }
+.gamepadDelete:hover { background: rgba(190,48,65,.92); }
+.gamepadKeyResize:hover, .gamepadResize:hover { background: rgba(59,130,246,.84); }
+.gamepadBindingGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 4px; }
+.gamepadBinding { display: flex; flex-direction: column; gap: 4px; color: var(--faint); font-size: 12px; }
+.gamepadBinding input, .gamepadAddRow input { width: 100%; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: rgba(255,255,255,.07); font: inherit; font-size: 12px; }
+.gamepadAddRow { display: flex; gap: 6px; align-items: center; }
+.gamepadAddRow select { width: 104px; max-width: 104px !important; flex: none; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: rgba(255,255,255,.07); font: inherit; font-size: 11px; }
+.gamepadAddRow input { flex: 1; width: auto; }
+.gamepadAddRow .panelActionBtn { width: auto; min-width: 90px; margin: 0; }
 #toolbar #pinBarButton[aria-pressed='true'] .pinIcon {
   transform: rotate(0deg);
 }
@@ -1866,7 +1987,7 @@ body:not(.touch-mode) .touch-only {
     display: none;
   }
   #toolbar .disp-item { padding: 0 10px; }
-  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton, #toolbar #recordingButton, #toolbar #hotkeysButton { width: 40px; min-width: 40px; padding: 0; }
+  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton, #toolbar #recordingButton, #toolbar #hotkeysButton, #toolbar #gamepadButton, #toolbar #gamepadSettingsButton { width: 40px; min-width: 40px; padding: 0; }
   #revealBar {
     top: max(8px, env(safe-area-inset-top));
     width: 84px;

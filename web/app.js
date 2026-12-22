@@ -8,6 +8,7 @@ import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
 import { installPanels } from './panels.js';
+import { installGamepadOverlay } from './gamepad-overlay.js';
 import { $, initOverlay } from './overlay.js';
 import { codecName, initSession } from './session.js';
 
@@ -48,6 +49,7 @@ const DEFAULTS = {
   view: 'fit',
   hud: false,
   hdr: false,
+  gamepad: null,
 };
 
 startViewer();
@@ -66,7 +68,7 @@ function startViewer() {
   const stage = $('stage');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay;
+  let host, display, prefs, input, panels, transfer, displaySwitcher, session, overlay, gamepadOverlay;
   let hideTimer;
   let viewerHz = 60;
   let selectionGeneration = 0;
@@ -93,9 +95,13 @@ function startViewer() {
       localStorage.setItem('tailremote.swapCtrlCmd', swapCtrlCmd ? '1' : '0');
     } catch {}
     input?.releaseAll?.();
+    gamepadOverlay?.releaseAll?.();
   };
   const getCurrent = () => session?.current;
-  const beginSelection = () => ++selectionGeneration;
+  const beginSelection = () => {
+    gamepadOverlay?.releaseAll?.();
+    return ++selectionGeneration;
+  };
   const getSelectionGeneration = () => selectionGeneration;
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
 
@@ -272,6 +278,7 @@ function startViewer() {
     else {
       navigator.keyboard?.unlock?.();
       input?.releaseAll?.();
+      gamepadOverlay?.releaseAll?.();
     }
   });
   const onViewportChange = () => {
@@ -422,6 +429,7 @@ function startViewer() {
       prefs.dataSaver = Boolean(prefs.dataSaver);
     }
     prefs.hdr = Boolean(prefs.hdr);
+    gamepadOverlay?.sync?.();
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
@@ -633,12 +641,14 @@ function startViewer() {
     onBeforePaste: transfer.syncClipboardBeforePaste,
     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
   });
+  gamepadOverlay = installGamepadOverlay({ stage, input, getPrefs, save });
   panels = installPanels({
     panel,
     toolbar,
     zoom,
     touchViewer,
     input,
+    gamepadOverlay,
     getHost,
     setHost: (next) => {
       host = next;

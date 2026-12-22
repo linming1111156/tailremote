@@ -37,6 +37,7 @@ export function installPanels({
   zoom,
   touchViewer,
   input,
+  gamepadOverlay,
   getHost,
   setHost,
   getDisplay,
@@ -151,6 +152,7 @@ export function installPanels({
     disposeStream?.();
     disposeStream = null;
     input.releaseAll();
+    gamepadOverlay?.releaseAll?.();
     disposeModes();
     syncDataSaverUi = null;
     syncOpenDisplayPanel = null;
@@ -517,6 +519,12 @@ export function installPanels({
     const trigger = $('hotkeysButton');
     if (!openPanel(t('toolbar.hotkeys'), trigger, 'hotkeys')) return;
     renderHotkeyPanel({ content, input, getPrefs, save });
+  };
+
+  $('gamepadSettingsButton').onclick = () => {
+    const trigger = $('gamepadSettingsButton');
+    if (!openPanel(t('gamepad.title'), trigger, 'gamepad')) return;
+    gamepadOverlay?.renderSettings(content);
   };
 
   return { closePanel, openDisplayPanel, refreshUpdate, setDataSaver };

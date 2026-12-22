@@ -189,6 +189,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   let lastClick = { button: -1, count: 0 };
   const held = new Set();
   const wireHeld = new Set();
+  const virtualHeld = new Set();
   const resolvedCodes = new Map();
   const physicalToWire = new Map();
   const metaChordKeys = new Set();
@@ -769,6 +770,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
     held.clear();
     wireHeld.clear();
+    virtualHeld.clear();
     resolvedCodes.clear();
     physicalToWire.clear();
     metaChordKeys.clear();
@@ -814,6 +816,16 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       return frame.top + anchorY * frame.height;
     },
     keyTap,
+    virtualKeyDown(code) {
+      if (!code || virtualHeld.has(code)) return false;
+      virtualHeld.add(code);
+      return key('down', code, 0, false);
+    },
+    virtualKeyUp(code) {
+      if (!virtualHeld.has(code)) return false;
+      virtualHeld.delete(code);
+      return key('up', code, 0, false);
+    },
     startMacroCapture,
     finishMacroCapture,
     cancelMacroCapture,
