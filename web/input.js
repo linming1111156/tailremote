@@ -188,8 +188,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   };
   let virtualControlPointerActive = false;
   let virtualControlMouseSuppressionUntil = 0;
+  const isVirtualControlActive = () =>
+    virtualControlPointerActive || performance.now() < virtualControlMouseSuppressionUntil;
   const isVirtualControlMouseEvent = (event) =>
-    virtualControlPointerActive ||
+    isVirtualControlActive() ||
     Boolean(event.sourceCapabilities?.firesTouchEvents) ||
     performance.now() < virtualControlMouseSuppressionUntil;
   let lastClick = { button: -1, count: 0 };
@@ -811,6 +813,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     touchViewer,
     touchCursor,
     softKeyboard,
+    isVirtualControlActive,
     mode,
     state,
     modifiers,

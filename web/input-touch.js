@@ -18,6 +18,7 @@ export function installTouchInput({
   touchViewer,
   touchCursor,
   softKeyboard,
+  isVirtualControlActive,
   mode,
   state,
   modifiers,
@@ -37,7 +38,8 @@ export function installTouchInput({
   onRemoteClipboardAction,
 }) {
   const { latched } = state;
-  const isVirtualGamepadTouch = (event) => Boolean(event.target?.closest?.('#gamepadOverlay'));
+  const isVirtualGamepadTouch = (event) =>
+    Boolean(isVirtualControlActive?.()) || Boolean(event.target?.closest?.('#gamepadOverlay'));
   const mouseDock = document.getElementById('mouseDock');
   const statsHud = document.getElementById('statsHud');
   let dockRect = null;
