@@ -37,6 +37,7 @@ export function installTouchInput({
   onRemoteClipboardAction,
 }) {
   const { latched } = state;
+  const isVirtualGamepadTouch = (event) => Boolean(event.target?.closest?.('#gamepadOverlay'));
   const mouseDock = document.getElementById('mouseDock');
   const statsHud = document.getElementById('statsHud');
   let dockRect = null;
@@ -470,6 +471,11 @@ export function installTouchInput({
   stage.addEventListener(
     'touchstart',
     (event) => {
+      if (isVirtualGamepadTouch(event)) {
+        if (event.cancelable) event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (!touchViewer || !zoom.frame) return;
       if (hardwarePointer) {
         hardwarePointer = false;
@@ -558,6 +564,11 @@ export function installTouchInput({
   stage.addEventListener(
     'touchmove',
     (event) => {
+      if (isVirtualGamepadTouch(event)) {
+        if (event.cancelable) event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (!gesture || !zoom.frame) return;
       if (event.cancelable) event.preventDefault();
       const g = gesture;
@@ -645,6 +656,11 @@ export function installTouchInput({
   stage.addEventListener(
     'touchend',
     (event) => {
+      if (isVirtualGamepadTouch(event)) {
+        if (event.cancelable) event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (!gesture) return;
       if (event.cancelable) event.preventDefault();
       stopEdgeAutoPan();
@@ -711,7 +727,12 @@ export function installTouchInput({
     { passive: false },
   );
 
-  stage.addEventListener('touchcancel', () => {
+  stage.addEventListener('touchcancel', (event) => {
+    if (isVirtualGamepadTouch(event)) {
+      if (event.cancelable) event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     clearPendingTap();
     stopPanInertia();
     zoom.settle?.();
