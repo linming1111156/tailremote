@@ -224,7 +224,6 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   const physicalDownAt = new Map();
   const physicalRepeatAt = new Map();
   const suppressedCaptureUps = new Set();
-  const macroModifierCodes = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
   function macroMappings() {
     const value = getMacroConfig?.() || {};
     if (Array.isArray(value.mappings)) {
@@ -232,7 +231,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         ...mapping,
         enabled: Boolean(mapping.enabled),
         trigger: typeof mapping.trigger === 'string' ? mapping.trigger : '',
-        actions: Array.isArray(mapping.actions) ? mapping.actions.filter((action) => action && typeof action.code === 'string' && action.code && !macroModifierCodes.has(action.code)).slice(0, 12) : [],
+        actions: Array.isArray(mapping.actions) ? mapping.actions.filter((action) => action && typeof action.code === 'string' && action.code).slice(0, 12) : [],
         jitterMinMs: Math.max(0, Math.min(5000, Number(mapping.jitterMinMs ?? 20) || 0)),
         jitterMaxMs: Math.max(0, Math.min(5000, Number(mapping.jitterMaxMs ?? 80) || 0)),
       }));
@@ -242,7 +241,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     const oldMax = Math.max(oldMin, Math.min(5000, Number(value.delayMaxMs) || 150));
     return [{
       id: 'migrated-shortcut', enabled: Boolean(value.enabled), trigger: value.trigger,
-      actions: value.sequence.filter((code) => typeof code === 'string' && code && !macroModifierCodes.has(code)).slice(0, 12)
+      actions: value.sequence.filter((code) => typeof code === 'string' && code).slice(0, 12)
         .map((code, index) => ({ code, delayMs: index ? (oldMin + oldMax) / 2 : 0, holdMs: 45 })),
       jitterMinMs: 0, jitterMaxMs: Math.ceil((oldMax - oldMin) / 2),
     }];
@@ -257,21 +256,33 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       do {
         const current = macroMappings().find((item) => item.id === mapping.id);
         if (!current?.enabled || !current.actions.length) break;
+        const events = [];
+        let downAt = 0;
         for (let i = 0; i < current.actions.length; i++) {
-          if (state.cancelled) break;
           const action = current.actions[i];
-          await key('down', action.code, 0, false);
-          await wait(Math.max(20, Math.min(5000, Number(action.holdMs) || 45)));
-          await key('up', action.code, 0, false);
-          const next = current.actions[i + 1];
-          if (next && !state.cancelled) {
-            const baseDelay = Math.max(0, Math.min(10000, (Number(next.delayMs) || 0) - (Number(action.holdMs) || 0)));
+          if (i > 0) {
             const minJitter = Math.max(0, current.jitterMinMs);
             const maxJitter = Math.max(minJitter, current.jitterMaxMs);
             const magnitude = minJitter + Math.random() * (maxJitter - minJitter);
-            await wait(Math.max(0, baseDelay + (Math.random() < 0.5 ? -magnitude : magnitude)));
+            const jitter = Math.random() < 0.5 ? -magnitude : magnitude;
+            downAt += Math.max(0, Math.min(10000, Number(action.delayMs) || 0) + jitter);
           }
+          const holdMs = Math.max(20, Math.min(5000, Number(action.holdMs) || 45));
+          events.push({ at: downAt, action: 'down', code: action.code });
+          events.push({ at: downAt + holdMs, action: 'up', code: action.code });
         }
+        events.sort((a, b) => a.at - b.at || (a.action === 'up' ? -1 : 1));
+        const startedAt = performance.now();
+        const activeCodes = new Set();
+        for (const event of events) {
+          if (state.cancelled) break;
+          await wait(Math.max(0, startedAt + event.at - performance.now()));
+          if (state.cancelled) break;
+          await key(event.action, event.code, 0, false);
+          if (event.action === 'down') activeCodes.add(event.code);
+          else activeCodes.delete(event.code);
+        }
+        for (const code of activeCodes) await key('up', code, 0, false);
       } while (state.held && !state.cancelled && macroMappings().some((item) => item.id === mapping.id && item.enabled));
     } finally {
       if (macroRuntime.get(mapping.id) === state) macroRuntime.delete(mapping.id);
@@ -285,7 +296,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     event.stopImmediatePropagation();
     if (event.type === 'keydown') {
       suppressedCaptureUps.add(raw);
-      if (!event.repeat && !macroModifierCodes.has(raw)) {
+      if (!event.repeat) {
         if (macroCapture.target === 'trigger') {
           macroCapture.onCode(raw);
           macroCapture = null;
@@ -892,6 +903,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     keyTap,
     setVirtualControlPointerActive(active) {
       virtualControlPointerActive = Boolean(active);
+      if (virtualControlPointerActive) {
+        cancelGesture();
+        endPinch();
+      }
       if (!virtualControlPointerActive) virtualControlMouseSuppressionUntil = performance.now() + 300;
     },
     virtualKeyDown(code) {
