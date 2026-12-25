@@ -147,22 +147,29 @@ void EpisodeRecorder::appendVideoPacket(int64_t hostNs, const uint8_t* data, siz
     ++videoPacketsSeen_;
     if (key) ++videoKeyframesSeen_;
     lastVideoPacketArrivalNs_ = steadyNowNs();
-    if (hostNs < startHostNs_) {
-        ++videoTimestampsBeforeStart_;
-        if (videoTimestampsBeforeStart_ == 1)
-            writeDiagnosticLocked("warning", "video_timestamp_before_episode_start",
-                                  "Encoder packet timestamp precedes the episode start clock");
-        return;
-    }
     if (!videoStarted_) {
         if (!key) {
             ++videoPacketsBeforeKeyframe_;
             return;
         }
+        // The encoder PTS clock starts with the video pipeline, which may have
+        // been running long before the user starts an episode. Anchor that PTS
+        // clock to the host steady clock when the first keyframe for this
+        // episode arrives so earlier pipeline uptime does not discard all data.
+        videoTimestampOffsetNs_ = lastVideoPacketArrivalNs_ - hostNs;
+        videoTimestampCalibrated_ = true;
         videoStarted_ = true;
-        writeDiagnosticLocked("info", "video_started_at_keyframe", "First video keyframe accepted");
+        writeDiagnosticLocked("info", "video_started_at_keyframe", "First video keyframe accepted and encoder timestamps aligned to episode clock");
     }
-    const int64_t t = relativeNs(hostNs);
+    const int64_t alignedHostNs = hostNs + (videoTimestampCalibrated_ ? videoTimestampOffsetNs_ : 0);
+    if (alignedHostNs < startHostNs_) {
+        ++videoTimestampsBeforeStart_;
+        if (videoTimestampsBeforeStart_ == 1)
+            writeDiagnosticLocked("warning", "video_timestamp_before_episode_start",
+                                  "Aligned encoder packet timestamp precedes the episode start clock");
+        return;
+    }
+    const int64_t t = relativeNs(alignedHostNs);
     video_.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
     if (!video_) {
         writeDiagnosticLocked("error", "video_write_failed", "Writing video.annexb failed");

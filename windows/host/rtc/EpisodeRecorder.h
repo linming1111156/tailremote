@@ -40,6 +40,8 @@ private:
     int height_ = 0;
     int fps_ = 0;
     int64_t startHostNs_ = 0;
+    int64_t videoTimestampOffsetNs_ = 0;
+    bool videoTimestampCalibrated_ = false;
     uint64_t videoOffset_ = 0;
     int64_t lastFlushedSegment_ = -1;
     uint32_t lastPointerSeq_ = 0;
