@@ -3,6 +3,25 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.5.0 (2026-12-25)
+
+Merry Christmas! Here is v2.5.0, my Christmas gift release 🎄
+
+> Native apps for iPad, Android, Desktop & Steam Deck: [tailremote.com/apps](https://tailremote.com/apps/) (feedback: [#179](https://github.com/LewisOrton/tailremote/issues/179)).
+
+### Highlights
+- **3-OS 10-bit HDR10 & wide-gamut streaming**: Added 10-bit HEVC HDR10 streaming on macOS and Linux (PipeWire / VA-API / NVENC / Wayland) alongside Windows, with accurate CICP / VUI colorimetry and SDR/HDR capability negotiation (#255, #308).
+- **Linux GPU scaling & lower host CPU**: Offloaded Linux capture scaling and format conversion to GPU pipelines (VA-API / Vulkan / CUDA), significantly reducing host CPU usage during high-resolution sessions.
+- **Redesigned access code card, QR reveal & unified Tailscale install prompt**: Updated the Direct Network QR card with interactive tap/hover reveal, streamlined the 3-OS Hub panels with a unified inline Tailscale install link, and polished typography, hover bars, and light/dark mode contrast (#273, #277).
+- **Smoother mobile mouse, scroll & keyboard feel**: Refined iOS Safari mouse-dock drag precision, softened Android touch haptics, calibrated Linux Wayland/portal scroll sensitivity, and fixed Android Bluetooth keyboard input and Korean/CJK IME handling (#320).
+
+### Fixes
+- **Audio smoothness & RTP clock stability**: Fixed Windows WASAPI loopback and Linux PipeWire audio RTP timestamp jitter that caused muddy or doubled playback, and hardened macOS ScreenCaptureKit audio fallback and multi-channel audio mixing (#252, #253, #254, #288).
+- **macOS host, virtual display & input reliability**: Fixed virtual display lifecycle and resolution persistence across reconnects, prevented display sleep loops, hardened Screen Recording and privileged input daemon checks, and fixed modifier/keyboard edge cases (#223, #243, #246, #248, #249, #262, #264, #266, #284, #285, #303, #304, #306).
+- **Windows Remote Unlock, file transfer & installer fixes**: Fixed mapped network drive (`\\?\UNC\`) folder uploads (#343), hardened Session 0 tray bridge, virtual display recovery, and Wake-on-LAN subnet broadcast (#108, #235, #292, #296, #312).
+- **Linux Wayland, portal & packaging fixes**: Fixed portal/EIS duplicate key press suppression, PipeWire 1.0 header compatibility, GNOME/KDE portal reconnects, cursor theme sizing, and updated Arch `PKGBUILD` version metadata (#330).
+- **Web viewer, TailRTC & security polish**: Added safe `localStorage`/`sessionStorage` fallbacks for restricted browsers (#324), enforced RFC 9260 `SCTP_CHUNK_ABORT` verification-tag checks (#329), lowered idle top reveal-bar opacity, and fixed stale overlay/reconnect edge cases (#327).
+
 ## v2.4.0 (2026-12-21)
 
 > Native apps for iPad, Android, Desktop & Steam Deck: [tailremote.com/apps](https://tailremote.com/apps/) (feedback: [#179](https://github.com/LewisOrton/tailremote/issues/179)).

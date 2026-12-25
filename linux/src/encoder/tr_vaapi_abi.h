@@ -42,6 +42,7 @@ typedef enum {
     VAProfileH264High                = 7,
     VAProfileH264ConstrainedBaseline = 13,
     VAProfileHEVCMain                = 17,
+    VAProfileHEVCMain10              = 18,
 } VAProfile;
 
 /* Entrypoints */
@@ -119,6 +120,10 @@ typedef struct _VAConfigAttrib {
 } VAConfigAttrib;
 
 /* RT formats */
+#define VA_RT_FORMAT_YUV420_10 0x00000100U
+#define VA_RT_FORMAT_RGB32_10 0x00200000U
+#define VA_FOURCC_P010 0x30313050U
+#define VA_FOURCC_A2B10G10R10 0x30334241U
 #define VA_RT_FORMAT_YUV420                 0x00000001U
 #define VA_RT_FORMAT_RGB32                  0x00020000U
 

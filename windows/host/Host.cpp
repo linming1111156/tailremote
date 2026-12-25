@@ -30,9 +30,8 @@ void replyError(Res& res, std::string_view msg, int status) {
 JsonDoc parseBody(const std::string& text) {
     return JsonDoc::parse(text);
 }
-void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDiscovery& progDisc,
-                        std::atomic<bool>& quitting, std::function<void()> onLocalRequest) {
-    server.Get("/api/peers", [&state, &progDisc, &quitting, onLocalRequest = std::move(onLocalRequest)](const Req& r, Res& res) {
+void registerPeersRoute(http::Server& server, HostState& state, std::function<void()> onLocalRequest) {
+    server.Get("/api/peers", [&state, onLocalRequest = std::move(onLocalRequest)](const Req& r, Res& res) {
         if (onLocalRequest && state.local && state.local(r)) onLocalRequest();
         std::vector<TailnetPeer> peers;
         bool online = false;
@@ -68,54 +67,8 @@ void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDisco
         };
         if (!online) return writePeers({}, true);
 
-        const bool progressive = r.has_param("progressive") && r.get_param_value("progressive") == "1";
-        if (!progressive) {
-            auto found = availableDesktops(peers);
-            return writePeers(found, true);
-        }
-
-        size_t seen = 0;
-        if (r.has_param("seen")) {
-            auto val = r.get_param_value("seen");
-            uint64_t parsed = 0;
-            auto [end, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
-            if (ec == std::errc{} && end == val.data() + val.size()) seen = static_cast<size_t>(parsed);
-        }
-        std::thread prevWorker;
-        std::vector<TailnetPeer> snapshot;
-        bool complete = true;
-        {
-            std::unique_lock lock(progDisc.mu);
-            if (!progDisc.running && (!progDisc.finished || seen == 0)) {
-                if (progDisc.worker.joinable()) prevWorker = std::move(progDisc.worker);
-                progDisc.running = true;
-                progDisc.finished = false;
-                progDisc.partial.clear();
-                progDisc.worker = std::thread([&progDisc, peers = std::move(peers)]() {
-                    auto finalList = availableDesktops(peers, [&](const std::vector<TailnetPeer>& partial) {
-                        std::lock_guard lk(progDisc.mu);
-                        progDisc.partial = partial;
-                        progDisc.cv.notify_all();
-                    });
-                    std::lock_guard lk(progDisc.mu);
-                    progDisc.partial = std::move(finalList);
-                    progDisc.running = false;
-                    progDisc.finished = true;
-                    progDisc.cv.notify_all();
-                });
-            }
-            if (prevWorker.joinable()) {
-                lock.unlock();
-                prevWorker.join();
-                lock.lock();
-            }
-            progDisc.cv.wait_for(lock, std::chrono::seconds(15), [&] {
-                return quitting.load() || !progDisc.running || progDisc.partial.size() > seen;
-            });
-            snapshot = progDisc.partial;
-            complete = !progDisc.running || quitting.load();
-        }
-        writePeers(snapshot, complete);
+        const bool refresh = r.has_param("refresh") && r.get_param_value("refresh") == "1";
+        writePeers(state.peerCache.get(peers, refresh), true);
     });
 }
 } // namespace host_detail
@@ -452,19 +405,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         return true;
     };
 
-    ProgressiveDiscovery progDisc;
-    auto joinProgDisc = [&] {
-        std::thread toJoin;
-        {
-            std::lock_guard lock(progDisc.mu);
-            progDisc.cv.notify_all();
-            if (progDisc.worker.joinable()) toJoin = std::move(progDisc.worker);
-        }
-        if (toJoin.joinable()) toJoin.join();
-    };
-
     registerCommonRoutes(server, false, state);
-    registerPeersRoute(server, state, progDisc, quitting, [&] {
+    registerPeersRoute(server, state, [&] {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
     });
     server.Post("/api/settings", [&](const Req& r,Res& res){
@@ -671,7 +613,6 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     maintenance.request_stop();
     maintenance.join();
     directMdns.stop();
-    joinProgDisc();
     updaterMgr.setOnStateChanged(nullptr);
     sessions.clear();
     if (state.physicalModes) restoreModes();

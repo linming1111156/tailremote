@@ -14,6 +14,8 @@ inline constexpr size_t kLocalKeyHexLen = kLocalKeyBytes * 2;
 
 // Thread-safe read of %LOCALAPPDATA%\TailRemote\settings.json (returns {} on missing/corrupt).
 JsonDoc read();
+bool preserveServiceUser();
+bool restoreServiceUserAccess();
 
 // Thread-safe atomic read-modify-write of %LOCALAPPDATA%\TailRemote\settings.json.
 // Holds a process-wide mutex across read -> mutate -> atomic temp-file replace.

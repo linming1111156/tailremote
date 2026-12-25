@@ -722,8 +722,11 @@ static void test_playout_delay_rtt_wire_extension(void)
     free(cap);
 }
 
+void test_media_clock_contract(void);
+
 int main(void)
 {
+    test_media_clock_contract();
     test_h264_and_h265_packetization();
     test_exact_packet_count_and_atomic_admission();
     test_oversized_frame_triggers_bitrate_stepdown();

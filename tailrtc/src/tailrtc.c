@@ -467,6 +467,22 @@ static int generate_session_answer(const tailrtc_t *rtc,
                                    char *answer_buf,
                                    size_t answer_cap)
 {
+    const char *filtered_ips[TAILRTC_MAX_CANDIDATES];
+    if (!rtc->is_dual_stack) {
+        size_t n = 0;
+        for (size_t i = 0; i < host_ip_count && n < TAILRTC_MAX_CANDIDATES; i++) {
+            struct in_addr a4;
+            if (host_ips[i] && inet_pton(AF_INET, host_ips[i], &a4) == 1) {
+                filtered_ips[n++] = host_ips[i];
+            }
+        }
+        if (n == 0) {
+            return -1;
+        }
+        host_ips = filtered_ips;
+        host_ip_count = n;
+    }
+
     tailrtc_sdp_answer_params_t ap;
     memset(&ap, 0, sizeof(ap));
     ap.offer = offer;

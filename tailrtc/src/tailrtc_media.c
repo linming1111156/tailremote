@@ -22,7 +22,7 @@ int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc)
     if (rtc->rtp_sender.packets_sent > 0) {
         sr_len = tailrtc_rtcp_build_sr(&rtc->rtp_sender,
                                        tailrtc_now_unix_us(),
-                                       tailrtc_now_ms(),
+                                       tailrtc_media_now_ms(),
                                        sr_buf,
                                        sizeof(sr_buf));
     }
@@ -44,12 +44,14 @@ int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc)
     /* Emit audio RTCP SR (48 kHz clock) independently when audio is active */
     if (rtc->audio_rtp_sender.packets_sent > 0) {
         _Alignas(4) uint8_t asr_buf[128];
+        tailrtc_mutex_lock(&rtc->send_lock);
         int asr_len = tailrtc_rtcp_build_sr_clock(&rtc->audio_rtp_sender,
                                                   48000u,
                                                   tailrtc_now_unix_us(),
-                                                  tailrtc_now_ms(),
+                                                  tailrtc_media_now_ms(),
                                                   asr_buf,
                                                   sizeof(asr_buf));
+        tailrtc_mutex_unlock(&rtc->send_lock);
         if (asr_len > 0 &&
             tailrtc_srtp_protect_rtcp(srtp, asr_buf, &asr_len, (int)sizeof(asr_buf)) == 0) {
             (void)tailrtc_sendto(rtc->sock, asr_buf, (size_t)asr_len, 0,
@@ -98,11 +100,22 @@ void tailrtc_update_playout_delay(tailrtc_t *rtc, double rtt_ms)
     if (!rtc) {
         return;
     }
+    uint64_t now_us = tailrtc_now_us();
+    if (atomic_load_explicit(&rtc->audio_enabled, memory_order_acquire) &&
+        rtc->last_audio_send_us > 0 && now_us - rtc->last_audio_send_us <= 2000000ULL) {
+        tailrtc_rtp_sender_set_playout_delay_bounds(&rtc->rtp_sender, 0u, 35u);
+        return;
+    }
+    if (rtc->last_audio_send_us > 0) {
+        rtc->last_audio_send_us = 0;
+        rtc->playout_elevated = 0;
+        tailrtc_rtp_sender_set_playout_delay_bounds(&rtc->rtp_sender, 0u, 0u);
+        return;
+    }
     double eff_rtt = (rtt_ms > 0.0) ? rtt_ms : rtc->io_rtt_ms;
     if (!(eff_rtt > 0.0)) {
         return;
     }
-    uint64_t now_us = tailrtc_now_us();
     if (!is_path_impaired(rtc, now_us)) {
         if (rtc->playout_elevated) {
             rtc->playout_elevated = 0;
@@ -394,6 +407,9 @@ void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len)
 /* Priority audio drain on io_thread before video pacing. */
 void tailrtc_drain_audio_ring(tailrtc_t *rtc)
 {
+    if (rtc->last_audio_send_us > 0) {
+        tailrtc_update_playout_delay(rtc, rtc->io_rtt_ms);
+    }
     uint32_t tail = atomic_load_explicit(&rtc->audio_tail, memory_order_relaxed);
     uint32_t head = atomic_load_explicit(&rtc->audio_head, memory_order_acquire);
     if (tail == head) {
@@ -420,7 +436,7 @@ void tailrtc_drain_audio_ring(tailrtc_t *rtc)
     _Alignas(4) uint8_t pkt[TAILRTC_AUDIO_SLOT_MAX + 32u];
     uint64_t sent_pkts = 0;
     uint64_t sent_bytes = 0;
-    uint64_t now_ms = tailrtc_now_ms();
+    uint64_t now_ms = tailrtc_media_now_ms();
 
     while (tail != head) {
         const tailrtc_audio_slot_t *slot = &rtc->audio_ring[tail & TAILRTC_AUDIO_RING_MASK];
@@ -463,6 +479,8 @@ void tailrtc_drain_audio_ring(tailrtc_t *rtc)
     }
 
     if (sent_pkts > 0) {
+        rtc->last_audio_send_us = tailrtc_now_us();
+        tailrtc_update_playout_delay(rtc, rtc->io_rtt_ms);
         tailrtc_mutex_lock(&rtc->stats_lock);
         rtc->audio_packets_sent += sent_pkts;
         rtc->audio_bytes_sent += sent_bytes;

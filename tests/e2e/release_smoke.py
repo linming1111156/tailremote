@@ -6,7 +6,7 @@ using Headless Chrome over CDP (zero third-party Python dependencies):
 
   1. Page & Assets  - 0 JS console.error / pageerror and 0 HTTP >= 400 responses
   2. Video WebRTC   - inbound-rtp video framesDecoded >= 15,
-                      frameWidth >= min(1280, expected_pixel_width), and
+                      frameWidth >= min(1920, expected_pixel_width), and
                       /api/status displays has >= 1 display with positive dimensions
   3. Audio 440Hz    - inbound-rtp audio delta packets >= 20, bytes >= 1000,
                       energy > 0.001 (or audioLevel > 0.01), and Web Audio
@@ -52,6 +52,7 @@ if __package__:
     from .smoke.audio import run_audio_smoke
     from .smoke.cdp import CDPClient
     from .smoke.clipboard import run_clipboard_smoke
+    from .smoke.stream_mode import run_stream_mode_upgrade_smoke
     from .smoke.video_cadence import run_video_cadence_smoke
     from .smoke.virtual_display import run_virtual_display_smoke
     from .smoke.web_harness import find_chrome, launch_chrome
@@ -60,6 +61,7 @@ else:
     from smoke.audio import run_audio_smoke
     from smoke.cdp import CDPClient
     from smoke.clipboard import run_clipboard_smoke
+    from smoke.stream_mode import run_stream_mode_upgrade_smoke
     from smoke.video_cadence import run_video_cadence_smoke
     from smoke.virtual_display import run_virtual_display_smoke
     from smoke.web_harness import find_chrome, launch_chrome
@@ -258,7 +260,7 @@ class PageDiagnostics:
 # ---------------------------------------------------------------------------
 
 RELEASE_CHROME_FLAGS = [
-    "--window-size=1920,1080",
+    "--window-size=1920,1240",
     "--autoplay-policy=no-user-gesture-required",
     "--ignore-certificate-errors",
     "--disable-background-timer-throttling",
@@ -409,7 +411,7 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         except Exception:
             pass
 
-        min_width = min(1280, expected_pixel_width)
+        min_width = min(1920, expected_pixel_width)
         frames_decoded = int(video_stats.get("framesDecoded") or 0)
         frame_w = int(video_stats.get("frameWidth") or 0)
         frame_h = int(video_stats.get("frameHeight") or 0)
@@ -571,6 +573,9 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         if args.clipboard:
             results.append(run_clipboard_smoke(cdp, session_id, args.url))
 
+        # ---- Check 8: Data Saver -> Auto H.264 Resolution ----
+        results.append(run_stream_mode_upgrade_smoke(cdp, target_url, timeout=args.timeout))
+
         return results
     finally:
         if cdp is not None:
@@ -684,7 +689,7 @@ def main() -> int:
         return 1
 
     elapsed = time.monotonic() - start
-    expected_checks = 8 if args.clipboard else 7
+    expected_checks = 9 if args.clipboard else 8
     print_summary(args.url, results, elapsed, expected_checks)
     return 0 if (len(results) == expected_checks and all(r.passed for r in results)) else 1
 

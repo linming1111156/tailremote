@@ -41,6 +41,7 @@ struct tr_portal_session;
 tr_input_t *tr_input_create(void);
 tr_input_t *tr_input_create_for_display(const char *display_id);
 void tr_input_set_output(tr_input_t *in, const char *display_id);
+void tr_input_set_portal_stream(tr_input_t *in, struct tr_portal_session *portal, uint32_t node);
 void tr_input_set_portal_session(tr_input_t *in, struct tr_portal_session *portal);
 void tr_input_destroy(tr_input_t *in);
 

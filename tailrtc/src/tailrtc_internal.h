@@ -298,6 +298,8 @@ typedef struct tailrtc_rtp_sender_s {
     uint32_t octets_sent;
     uint32_t last_rtp_ts;
     uint64_t last_rtp_mono_ms;
+    uint64_t clock_mono_ms;
+    uint32_t clock_rtp_ts;
 } tailrtc_rtp_sender_t;
 
 void tailrtc_rtp_sender_init(tailrtc_rtp_sender_t *sender,
@@ -574,6 +576,7 @@ struct tailrtc_s {
     uint64_t socket_stall_since_ms;
     uint64_t last_impairment_us;
     int playout_elevated;
+    uint64_t last_audio_send_us;
     tailrtc_bwe_t bwe;
     tailrtc_rtp_hist_entry_t rtp_history[TAILRTC_HISTORY_SLOTS];
 
@@ -666,6 +669,7 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc);
 
 /* ---- Utility ---- */
 uint64_t tailrtc_now_ms(void);
+uint64_t tailrtc_media_now_ms(void);
 uint64_t tailrtc_now_us(void);
 uint64_t tailrtc_now_unix_us(void);
 

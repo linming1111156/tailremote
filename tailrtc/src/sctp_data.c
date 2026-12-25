@@ -279,6 +279,10 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                 memcpy(label, data + 12u, copy_n);
                 label[copy_n] = '\0';
 
+                if (stream_id < SCTP_MAX_STREAMS &&
+                    (strcmp(label, "input") == 0 || strcmp(label, "mouse") == 0)) {
+                    sctp->interactive_streams |= UINT64_C(1) << stream_id;
+                }
                 if (strcmp(label, "mouse") != 0) {
                     if (!atomic_load_explicit(&sctp->dc_open_atomic, memory_order_acquire) ||
                         strcmp(label, "input") == 0) {
@@ -489,7 +493,9 @@ void sctp_handle_data(tailrtc_sctp_t *sctp,
         }
 
         sctp->rx_unacked_pkts++;
-        if (sctp->rx_unacked_pkts >= 2u) {
+        if (sctp->rx_unacked_pkts >= 2u ||
+            (stream_id < SCTP_MAX_STREAMS &&
+             (sctp->interactive_streams & (UINT64_C(1) << stream_id)))) {
             sctp_send_sack(sctp);
         } else if (!sctp->sack_pending) {
             sctp->sack_pending = 1;

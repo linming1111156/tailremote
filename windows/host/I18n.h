@@ -108,6 +108,8 @@ enum class Key {
     // Tailscale HTTPS guide
     TailscaleHttpsRequired,
     TailscaleOpenConsole,
+    TailscaleGetTailscale,
+    TailscaleNotInstalled,
 
     // AI troubleshooting
     AiCopyBtn,

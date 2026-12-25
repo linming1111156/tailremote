@@ -9,7 +9,7 @@
 namespace tv {
 namespace {
 constexpr uint8_t kControlLeftScan = 0x1Du;
-constexpr uint8_t kPauseSlot = 0x45u;
+constexpr uint8_t kPauseSlot = 0xFEu;
 constexpr uint8_t kHangulSlot = 0x7Fu;
 constexpr uint8_t kHanjaSlot = 0xFFu;
 constexpr double kMagnifyWheelScale = 600.0;
@@ -27,7 +27,7 @@ void syncDesktop(bool force = false) {
 
 // Encodes an IBM PC AT Set-1 physical scan code in 1 byte (0 = unmapped):
 // bits 0..6 = scan code (0x01..0x7E), bit 7 (0x80) = extended E0 prefix.
-// Reserved slots 0x45 (unused by NumLock, which is extended 0xC5), 0x7F, and 0xFF map to VK_PAUSE, VK_HANGUL, and VK_HANJA.
+// Reserved slots 0x7F, 0xFE, and 0xFF map to VK_HANGUL, VK_PAUSE, and VK_HANJA.
 uint8_t scanCode(std::string_view code) {
     if (code.size() == 4 && code.starts_with("Key") && code[3] >= 'A' && code[3] <= 'Z') {
         static constexpr uint8_t kLetterScans[26] = {
@@ -66,7 +66,7 @@ uint8_t scanCode(std::string_view code) {
         {"Semicolon", 0x27}, {"Quote", 0x28}, {"Backquote", 0x29}, {"ShiftLeft", 0x2A},
         {"Backslash", 0x2B}, {"IntlHash", 0x2B}, {"Comma", 0x33}, {"Period", 0x34},
         {"Slash", 0x35}, {"ShiftRight", 0x36}, {"NumpadMultiply", 0x37}, {"AltLeft", 0x38},
-        {"Space", 0x39}, {"CapsLock", 0x3A}, {"Pause", kPauseSlot}, {"ScrollLock", 0x46},
+        {"Space", 0x39}, {"CapsLock", 0x3A}, {"NumLock", 0x45}, {"Pause", kPauseSlot}, {"ScrollLock", 0x46},
         {"NumpadSubtract", 0x4A}, {"NumpadAdd", 0x4E}, {"NumpadDecimal", 0x53},
         {"IntlBackslash", 0x56}, {"NumpadEqual", 0x59}, {"KanaMode", 0x70}, {"IntlRo", 0x73},
         {"Convert", 0x79}, {"NonConvert", 0x7B}, {"IntlYen", 0x7D}, {"NumpadComma", 0x7E},
@@ -76,7 +76,7 @@ uint8_t scanCode(std::string_view code) {
         {"ControlRight", 0x9D}, {"AudioVolumeMute", 0xA0}, {"MediaPlayPause", 0xA2},
         {"MediaStop", 0xA4}, {"AudioVolumeDown", 0xAE}, {"AudioVolumeUp", 0xB0},
         {"NumpadDivide", 0xB5},
-        {"PrintScreen", 0xB7}, {"AltRight", 0xB8}, {"NumLock", 0xC5}, {"Home", 0xC7},
+        {"PrintScreen", 0xB7}, {"AltRight", 0xB8}, {"Home", 0xC7},
         {"ArrowUp", 0xC8}, {"PageUp", 0xC9}, {"ArrowLeft", 0xCB}, {"ArrowRight", 0xCD},
         {"End", 0xCF}, {"ArrowDown", 0xD0}, {"PageDown", 0xD1}, {"Insert", 0xD2},
         {"Delete", 0xD3}, {"MetaLeft", 0xDB}, {"MetaRight", 0xDC}, {"ContextMenu", 0xDD},
@@ -294,7 +294,8 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
                 normCoord(static_cast<double>(xRaw) / 65535.0, bounds_.left, bounds_.right, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
                 normCoord(static_cast<double>(yRaw) / 65535.0, bounds_.top, bounds_.bottom, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
         }
-        handleWheel(static_cast<double>(dxRaw), static_cast<double>(dyRaw));
+        const double scale = (flags & 0x01u) ? static_cast<double>(WHEEL_DELTA) / 100.0 : 1.0;
+        handleWheel(static_cast<double>(dxRaw) * scale, static_cast<double>(dyRaw) * scale);
         break;
     }
     case 0x05:   // keydown: type(u8=5), mods(u8), repeat(u8), codeLen(u8), utf8(code)

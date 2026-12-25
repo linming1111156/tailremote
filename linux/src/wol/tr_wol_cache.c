@@ -49,34 +49,28 @@ void tr_wol_parse_lan_array(const tr_jv_t *lan_arr, tr_lan_iface_t *out,
     }
 }
 
-size_t tr_wol_cache_load(tr_wol_cached_peer_t *out, size_t cap) {
-    if (!out || cap == 0) return 0;
+static tr_jv_t *wol_cache_read(void) {
     char path[PATH_MAX];
-    if (!wol_cache_file_path(path, sizeof(path))) return 0;
-
+    if (!wol_cache_file_path(path, sizeof(path))) return NULL;
     FILE *fp = fopen(path, "rb");
-    if (!fp) return 0;
-    enum { kMaxBytes = 131072 };
-    char *buf = (char *)malloc(kMaxBytes);
-    if (!buf) {
+    if (!fp) return NULL;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return NULL; }
+    long bytes = ftell(fp);
+    if (bytes <= 0 || bytes > 16 * 1024 * 1024 || fseek(fp, 0, SEEK_SET) != 0) {
         fclose(fp);
-        return 0;
+        return NULL;
     }
-    size_t n = fread(buf, 1, kMaxBytes - 1, fp);
+    char *buf = malloc((size_t)bytes);
+    if (!buf) { fclose(fp); return NULL; }
+    size_t n = fread(buf, 1, (size_t)bytes, fp);
     fclose(fp);
-    if (n == 0) {
-        free(buf);
-        return 0;
-    }
-    buf[n] = '\0';
-
     tr_jv_t *root = tr_json_parse(buf, n);
     free(buf);
-    if (!tr_jv_is_arr(root)) {
-        tr_json_free(root);
-        return 0;
-    }
+    if (!tr_jv_is_arr(root)) { tr_json_free(root); return NULL; }
+    return root;
+}
 
+static size_t wol_cache_load_entries(const tr_jv_t *root, tr_wol_cached_peer_t *out, size_t cap) {
     size_t count = 0;
     size_t total = tr_jv_len(root);
     for (size_t i = 0; i < total && count < cap; ++i) {
@@ -93,7 +87,11 @@ size_t tr_wol_cache_load(tr_wol_cached_peer_t *out, size_t cap) {
                  tr_jv_str(tr_jv_get(it, "deviceType"), "desktop"));
         entry.updated_at = tr_jv_i64(tr_jv_get(it, "updatedAt"), 0);
 
-        tr_wol_parse_lan_array(tr_jv_get(it, "lan"), entry.lans, &entry.lan_count, TR_WOL_MAX_PEER_LANS);
+        size_t lan_cap = tr_jv_len(tr_jv_get(it, "lan"));
+        if (lan_cap == 0) lan_cap = 1;
+        entry.lans = calloc(lan_cap, sizeof(*entry.lans));
+        if (!entry.lans) continue;
+        tr_wol_parse_lan_array(tr_jv_get(it, "lan"), entry.lans, &entry.lan_count, lan_cap);
         if (entry.lan_count == 0) {
             const char *raw_mac = tr_jv_str(tr_jv_get(it, "mac"), "");
             char norm_mac[18];
@@ -114,10 +112,35 @@ size_t tr_wol_cache_load(tr_wol_cached_peer_t *out, size_t cap) {
                 entry.lan_count = 1;
             }
         }
-        if (entry.lan_count == 0) continue;
+        if (entry.lan_count == 0) { free(entry.lans); continue; }
         out[count++] = entry;
     }
 
+    return count;
+}
+
+void tr_wol_cache_free(tr_wol_cached_peer_t *entries, size_t count) {
+    for (size_t i = 0; i < count; ++i) free(entries[i].lans);
+}
+
+void tr_wol_online_free(tr_wol_online_peer_t *entries, size_t count) {
+    for (size_t i = 0; i < count; ++i) free(entries[i].lans);
+}
+
+size_t tr_wol_cache_load(tr_wol_cached_peer_t *out, size_t cap) {
+    if (!out || !cap) return 0;
+    tr_jv_t *root = wol_cache_read();
+    size_t count = wol_cache_load_entries(root, out, cap);
+    tr_json_free(root);
+    return count;
+}
+
+size_t tr_wol_cache_load_alloc(tr_wol_cached_peer_t **out) {
+    *out = NULL;
+    tr_jv_t *root = wol_cache_read();
+    size_t cap = tr_jv_len(root);
+    if (cap) *out = calloc(cap, sizeof(**out));
+    size_t count = *out ? wol_cache_load_entries(root, *out, cap) : 0;
     tr_json_free(root);
     return count;
 }
@@ -142,7 +165,7 @@ static bool wol_cache_save_unlocked(const char *path,
             tr_jb_kv_int(&jb, "updatedAt", entries[i].updated_at);
         }
         tr_jb_kv_arr_begin(&jb, "lan");
-        for (size_t j = 0; j < entries[i].lan_count && j < TR_WOL_MAX_PEER_LANS; ++j) {
+        for (size_t j = 0; j < entries[i].lan_count; ++j) {
             const tr_lan_iface_t *l = &entries[i].lans[j];
             if (!l->mac[0]) continue;
             tr_jb_obj_begin(&jb);
@@ -182,12 +205,23 @@ bool tr_wol_cache_merge_and_save(const tr_wol_cached_peer_t *updates, size_t upd
     int lock_fd = tr_settings_lock_acquire(path);
     if (lock_fd < 0) return false;
 
-    tr_wol_cached_peer_t cache[TR_WOL_MAX_CACHED_PEERS];
-    size_t cache_n = tr_wol_cache_load(cache, TR_WOL_MAX_CACHED_PEERS);
+    tr_wol_cached_peer_t *cache = NULL;
+    size_t cache_n = tr_wol_cache_load_alloc(&cache);
+    size_t cap = cache_n + update_count;
+    tr_wol_cached_peer_t *grown = realloc(cache, cap * sizeof(*cache));
+    if (!grown) {
+        tr_wol_cache_free(cache, cache_n);
+        free(cache);
+        tr_settings_lock_release(lock_fd);
+        return false;
+    }
+    cache = grown;
     for (size_t i = 0; i < update_count; ++i) {
-        tr_wol_cache_upsert(cache, &cache_n, TR_WOL_MAX_CACHED_PEERS, &updates[i]);
+        tr_wol_cache_upsert(cache, &cache_n, cap, &updates[i]);
     }
     bool ok = wol_cache_save_unlocked(path, cache, cache_n);
+    tr_wol_cache_free(cache, cache_n);
+    free(cache);
     tr_settings_lock_release(lock_fd);
     return ok;
 }
@@ -206,16 +240,24 @@ const tr_wol_cached_peer_t *tr_wol_cache_find_by_id_or_dns(const tr_wol_cached_p
 void tr_wol_cache_upsert(tr_wol_cached_peer_t *entries, size_t *count, size_t cap,
                          const tr_wol_cached_peer_t *item) {
     if (!entries || !count || !item || item->lan_count == 0) return;
+    tr_lan_iface_t *lans = malloc(item->lan_count * sizeof(*lans));
+    if (!lans) return;
+    memcpy(lans, item->lans, item->lan_count * sizeof(*lans));
     for (size_t i = 0; i < *count; ++i) {
         bool match = (item->id[0] && entries[i].id[0] && strcmp(entries[i].id, item->id) == 0) ||
                      (item->dns[0] && entries[i].dns[0] && strcmp(entries[i].dns, item->dns) == 0);
         if (match) {
+            free(entries[i].lans);
             entries[i] = *item;
+            entries[i].lans = lans;
             return;
         }
     }
     if (*count < cap) {
-        entries[(*count)++] = *item;
+        entries[*count] = *item;
+        entries[(*count)++].lans = lans;
+    } else {
+        free(lans);
     }
 }
 

@@ -1,5 +1,6 @@
 #include "Session.h"
 #include "Json.h"
+#include "media/MediaClock.h"
 #include "media/TimerResolution.h"
 #include "Service.h"
 #include "TailHTTP.h"
@@ -64,6 +65,10 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.on_request_keyframe = &Session::onRequestKeyframeCb;
     cfg.on_target_bitrate = &Session::onTargetBitrateCb;
     cfg.on_datachannel_open = &Session::onDataChannelOpenCb;
+    textFocus_ = std::make_unique<TextFocusProbe>([this](const TextFocusFrame& frame) {
+        if (!closed_.load(std::memory_order_acquire) && connected_.load(std::memory_order_acquire))
+            sendBinary(frame.data(), frame.size());
+    });
     cfg.on_datachannel_message = &Session::onDataChannelMessageCb;
     cfg.min_bitrate_bps = 300000u;
     cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
@@ -83,6 +88,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 
 Session::~Session() {
     closeSession();
+    if (textFocus_) textFocus_->stop();
     const bool hadTransport = (transport_ != nullptr);
     if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
@@ -96,6 +102,7 @@ Session::~Session() {
         tailrtc_destroy(transport_);
         transport_ = nullptr;
     }
+    textFocus_.reset();
     input_.close();
     if (timerPeriodActive_) {
         timeEndPeriod(1);
@@ -110,6 +117,7 @@ void Session::closeSession() {
 
 void Session::onConnectedCb(void* ud) {
     auto* self = static_cast<Session*>(ud);
+    tailrtc_set_media_clock(self->transport_, mediaNowNs());
     self->connected_.store(true, std::memory_order_release);
     self->connectedAtMs_.store(GetTickCount64(), std::memory_order_release);
     self->stats->forceKeyFrame.store(true, std::memory_order_release);
@@ -160,6 +168,8 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     if (data[0] >= 0x01 && data[0] <= 0x08) {
         self->input_.receiveBinary(data, len);
         self->recordInputPacket(data, len);
+        if (len == 11 && data[0] == 0x03 && data[2] == 0 && self->textFocus_)
+            self->textFocus_->request(self->input_.bounds());
         return;
     }
     std::string_view msg(reinterpret_cast<const char*>(data), len);
@@ -224,9 +234,12 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
     }
     auto pipeline = std::make_unique<VideoPipeline>(
         display_, stats, codec, h264Profile, fitPolicy, initialRate,
-        [this](const EncodedPacket& p, uint32_t rtpTs90k, int64_t hostTimestampNs) {
-            if (!transport_ || !p.data || p.size == 0) return;
-            recordVideoPacket(p, hostTimestampNs);
+        [this](const EncodedPacket& p, uint32_t rtpTs90k) {
+            if (closed_.load(std::memory_order_acquire) ||
+                !connected_.load(std::memory_order_acquire) || !transport_ || !p.data || p.size == 0) return;
+            const int64_t recordingTimestampNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            recordVideoPacket(p, recordingTimestampNs);
             tailrtc_video_frame_t vf{};
             vf.codec = negotiatedCodec_;
             vf.data = p.data;
@@ -236,7 +249,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
             vf.is_keyframe = p.key ? 1 : 0;
             tailrtc_send_video_frame_ex(transport_, &vf);
         },
-        [this](RECT b) { input_.setBounds(b); },
+        [this](RECT b) { if (textFocus_) textFocus_->cancel(); input_.setBounds(b); },
         [this] { closeSession(); },
         [this](bool embedded) {
             const uint8_t frame[2] = {0x10u, embedded ? uint8_t{1} : uint8_t{0}};
@@ -326,7 +339,8 @@ void Session::syncAudioLocked(bool wantAudio) {
     if (wantAudio) {
         if (!loopback_.running()) {
             loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
-                if (!transport_ || !opusData || len == 0) return;
+                if (closed_.load(std::memory_order_acquire) ||
+                    !connected_.load(std::memory_order_acquire) || !transport_ || !opusData || len == 0) return;
                 tailrtc_send_audio_packet(transport_, opusData, len, rtpTs48k);
             });
         }
@@ -335,7 +349,7 @@ void Session::syncAudioLocked(bool wantAudio) {
     }
 }
 
-bool Session::answer(const std::string& offer, const std::string& ip, bool audio,
+bool Session::answer(const std::string& offer, const std::vector<std::string>& hostIps, bool audio,
                      std::string& sdpOut, std::string& errOut,
                      const std::string& codec, const std::string& preferredCodec, bool direct,
                      int hevcLevel, int maxWidth, int maxHeight, bool hdr) {
@@ -344,9 +358,19 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         errOut = "Session is closed";
         return false;
     }
-    if (ip.empty()) {
+    const char* ipPtrs[16];
+    size_t ipCount = 0;
+    bool allLoopback = true;
+    for (const auto& ip : hostIps) {
+        if (ip.empty()) continue;
+        if (ipCount < std::size(ipPtrs)) {
+            ipPtrs[ipCount++] = ip.c_str();
+            if (ip != "127.0.0.1" && ip != "::1") allLoopback = false;
+        }
+    }
+    if (ipCount == 0) {
         errOut = direct ? "No local network interface IP available"
-                        : "No Tailscale IPv4 address available";
+                        : "No Tailscale IP address available";
         return false;
     }
 
@@ -366,7 +390,6 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         return {};
     };
 
-    const char* hostIps[1] = { ip.c_str() };
     std::string answerBuf(32768, '\0');
 
     if (!offered_.load(std::memory_order_acquire)) {
@@ -389,11 +412,11 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
 
         tailrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
         tailrtc_set_prefer_h265_main10(transport_, wantMain10 ? 1 : 0);
-        const bool tailscaleOnly = !direct && ip != "127.0.0.1" && ip != "::1";
+        const bool tailscaleOnly = !direct && !allLoopback;
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 
-        int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, 1,
+        int rc = tailrtc_handle_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "Invalid SDP offer (code " + std::to_string(rc) + ")";
@@ -413,6 +436,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
             ? resolveHevcLimits(st.negotiated_fmtp, hevcLevel)
             : resolveH264Limits(st.negotiated_profile_level_id);
         fitPolicy_ = CaptureFitPolicy{limits, maxWidth, maxHeight};
+        stats->maxSize.store((uint64_t(maxWidth) << 32) | uint32_t(maxHeight), std::memory_order_release);
         const int nativeW = std::max(2, static_cast<int>(std::max<LONG>(0, display_.bounds.right - display_.bounds.left)));
         const int nativeH = std::max(2, static_cast<int>(std::max<LONG>(0, display_.bounds.bottom - display_.bounds.top)));
         const PixelSize fitted = fittedPixelSize(nativeW, nativeH, fps_, fitPolicy_.limits,
@@ -431,7 +455,7 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
             errOut = "ICE restart requires a new session";
             return false;
         }
-        int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), hostIps, 1,
+        int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), ipPtrs, ipCount,
                                            answerBuf.data(), answerBuf.size());
         if (rc != 0) {
             errOut = "SDP renegotiation failed (code " + std::to_string(rc) + ")";
@@ -474,11 +498,17 @@ void Session::configureStream(int fps, int cap) {
     stats->maxBitrate = cap;
 }
 
-bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err) {
+bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err, std::optional<PixelSize> maxSize) {
     std::lock_guard lock(negotiation_);
     if (!rateConfigured_) {
         if (err) *err = "Stream is not ready";
         return false;
+    }
+    if (maxSize) {
+        fitPolicy_.maxWidth = maxSize->width;
+        fitPolicy_.maxHeight = maxSize->height;
+        stats->maxSize.store((uint64_t(maxSize->width) << 32) | uint32_t(maxSize->height), std::memory_order_release);
+        stats->forceKeyFrame.store(true, std::memory_order_release);
     }
     if (showCursor) stats->showCursor.store(*showCursor, std::memory_order_relaxed);
     const int nextFps = fps.value_or(fps_), nextCap = cap.value_or(maxBitrate_);
@@ -531,6 +561,7 @@ bool Session::switchDisplay(Display display, std::optional<int> fps, std::option
         std::lock_guard dlock(displayIdMutex_);
         displayId_ = display_.id;
     }
+    if (textFocus_) textFocus_->cancel();
     input_.setBounds(display_.bounds);
     return true;
 }

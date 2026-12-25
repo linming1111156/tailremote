@@ -137,9 +137,10 @@ size_t tr_wol_probe_online_peers_deadline(const char *const *peer_ids,
     if (!out || cap == 0 || !peer_dns || peer_count == 0) return 0;
     if (deadline_ms > 0 && wol_now_ms() >= deadline_ms) return 0;
 
-    wol_probe_meta_t meta[TR_WOL_MAX_CACHED_PEERS];
+    wol_probe_meta_t *meta = calloc(peer_count, sizeof(*meta));
+    if (!meta) return 0;
     size_t job_count = 0;
-    for (size_t i = 0; i < peer_count && job_count < TR_WOL_MAX_CACHED_PEERS; ++i) {
+    for (size_t i = 0; i < peer_count; ++i) {
         if (!is_valid_relay_host(peer_dns[i])) continue;
         wol_probe_meta_t *m = &meta[job_count++];
         memset(m, 0, sizeof(*m));
@@ -148,10 +149,10 @@ size_t tr_wol_probe_online_peers_deadline(const char *const *peer_ids,
         snprintf(m->dns, sizeof(m->dns), "%s", peer_dns[i]);
         snprintf(m->url, sizeof(m->url), "https://%s:7443/api/device", peer_dns[i]);
     }
-    if (job_count == 0) return 0;
+    if (job_count == 0) { free(meta); return 0; }
 
     tr_curl_probe_item_t *items = (tr_curl_probe_item_t *)calloc(job_count, sizeof(*items));
-    if (!items) return 0;
+    if (!items) { free(meta); return 0; }
     for (size_t i = 0; i < job_count; ++i) {
         items[i].url = meta[i].url;
     }
@@ -166,10 +167,12 @@ size_t tr_wol_probe_online_peers_deadline(const char *const *peer_ids,
     };
     if (!tr_curl_probe_urls(items, job_count, &opts)) {
         free(items);
+        free(meta);
         return 0;
     }
 
-    tr_wol_cached_peer_t pending_updates[TR_WOL_MAX_CACHED_PEERS];
+    tr_wol_cached_peer_t *pending_updates = calloc(job_count, sizeof(*pending_updates));
+    if (!pending_updates) { free(items); free(meta); return 0; }
     size_t pending_n = 0;
     int64_t now_sec = (int64_t)time(NULL);
 
@@ -200,10 +203,12 @@ size_t tr_wol_probe_online_peers_deadline(const char *const *peer_ids,
                  name[0] ? name : (m->name[0] ? m->name : m->dns));
         snprintf(op->dns, sizeof(op->dns), "%s", m->dns);
         op->available = true;
-        tr_wol_parse_lan_array(tr_jv_get(root, "lan"), op->lans, &op->lan_count, TR_WOL_MAX_PEER_LANS);
+        size_t lan_cap = tr_jv_len(tr_jv_get(root, "lan"));
+        op->lans = calloc(lan_cap, sizeof(*op->lans));
+        if (op->lans) tr_wol_parse_lan_array(tr_jv_get(root, "lan"), op->lans, &op->lan_count, lan_cap);
         tr_json_free(root);
 
-        if (op->lan_count > 0 && pending_n < TR_WOL_MAX_CACHED_PEERS) {
+        if (op->lan_count > 0) {
             tr_wol_cached_peer_t *ce = &pending_updates[pending_n++];
             memset(ce, 0, sizeof(*ce));
             snprintf(ce->id, sizeof(ce->id), "%s", op->id);
@@ -211,7 +216,7 @@ size_t tr_wol_probe_online_peers_deadline(const char *const *peer_ids,
             snprintf(ce->name, sizeof(ce->name), "%s", op->name);
             snprintf(ce->device_type, sizeof(ce->device_type), "%s", dev_type_buf);
             ce->lan_count = op->lan_count;
-            memcpy(ce->lans, op->lans, op->lan_count * sizeof(op->lans[0]));
+            ce->lans = op->lans;
             ce->updated_at = now_sec;
         }
         out_n++;
@@ -221,6 +226,8 @@ size_t tr_wol_probe_online_peers_deadline(const char *const *peer_ids,
     if (pending_n > 0) {
         (void)tr_wol_cache_merge_and_save(pending_updates, pending_n);
     }
+    free(pending_updates);
+    free(meta);
     return out_n;
 }
 

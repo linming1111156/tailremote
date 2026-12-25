@@ -126,78 +126,9 @@ typedef struct {
     uint32_t response;
     char session_handle[256];
     char restore_token[TR_PORTAL_TOKEN_MAX];
-    char mapping_id[128];
-    bool has_pos;
-    int32_t pos_x;
-    int32_t pos_y;
-    uint32_t stream_node_id;
-    uint32_t stream_w;
-    uint32_t stream_h;
-    bool has_stream;
+    tr_portal_stream_t *streams;
+    size_t stream_count;
 } portal_resp_t;
-
-static void parse_streams_array(sd_bus_message *m, portal_resp_t *resp) {
-    if (sd_bus_message_enter_container(m, 'a', "(ua{sv})") <= 0) {
-        return;
-    }
-    while (sd_bus_message_enter_container(m, 'r', "ua{sv}") > 0) {
-        uint32_t node_id = 0;
-        if (sd_bus_message_read(m, "u", &node_id) < 0) {
-            sd_bus_message_exit_container(m);
-            break;
-        }
-        int32_t w = 0;
-        int32_t h = 0;
-        int32_t px = 0;
-        int32_t py = 0;
-        bool has_pos = false;
-        char mapping_id[128] = {0};
-        if (sd_bus_message_enter_container(m, 'a', "{sv}") > 0) {
-            while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
-                const char *k = NULL;
-                if (sd_bus_message_read(m, "s", &k) > 0 && k) {
-                    if (strcmp(k, "size") == 0) {
-                        if (sd_bus_message_enter_container(m, 'v', "(ii)") > 0) {
-                            (void)sd_bus_message_read(m, "(ii)", &w, &h);
-                            sd_bus_message_exit_container(m);
-                        } else {
-                            sd_bus_message_skip(m, "v");
-                        }
-                    } else if (strcmp(k, "position") == 0) {
-                        if (sd_bus_message_enter_container(m, 'v', "(ii)") > 0) {
-                            if (sd_bus_message_read(m, "(ii)", &px, &py) >= 0) {
-                                has_pos = true;
-                            }
-                            sd_bus_message_exit_container(m);
-                        } else {
-                            sd_bus_message_skip(m, "v");
-                        }
-                    } else if (strcmp(k, "mapping_id") == 0) {
-                        sd_bus_read_variant_str(m, mapping_id, sizeof(mapping_id));
-                    } else {
-                        sd_bus_message_skip(m, "v");
-                    }
-                } else {
-                    sd_bus_message_skip(m, "v");
-                }
-                sd_bus_message_exit_container(m);
-            }
-            sd_bus_message_exit_container(m);
-        }
-        if (!resp->has_stream && node_id != 0) {
-            resp->has_stream = true;
-            resp->stream_node_id = node_id;
-            resp->stream_w = (w > 0) ? (uint32_t)w : 0u;
-            resp->stream_h = (h > 0) ? (uint32_t)h : 0u;
-            resp->has_pos = has_pos;
-            resp->pos_x = px;
-            resp->pos_y = py;
-            snprintf(resp->mapping_id, sizeof(resp->mapping_id), "%s", mapping_id);
-        }
-        sd_bus_message_exit_container(m);
-    }
-    sd_bus_message_exit_container(m);
-}
 
 static int on_portal_response(sd_bus_message *m, void *userdata, sd_bus_error *ret_err) {
     (void)ret_err;
@@ -224,7 +155,7 @@ static int on_portal_response(sd_bus_message *m, void *userdata, sd_bus_error *r
                 sd_bus_read_variant_str(m, resp->restore_token, sizeof(resp->restore_token));
             } else if (strcmp(key, "streams") == 0) {
                 if (sd_bus_message_enter_container(m, 'v', "a(ua{sv})") > 0) {
-                    parse_streams_array(m, resp);
+                    tr_portal_parse_streams(m, &resp->streams, &resp->stream_count);
                     sd_bus_message_exit_container(m);
                 } else {
                     sd_bus_message_skip(m, "v");
@@ -241,9 +172,10 @@ static int on_portal_response(sd_bus_message *m, void *userdata, sd_bus_error *r
     return 0;
 }
 
-static bool wait_for_portal_response(sd_bus *bus, portal_resp_t *resp, int timeout_ms) {
+static bool wait_for_portal_response(sd_bus *bus, portal_resp_t *resp, int timeout_ms, tr_portal_startup_t *startup) {
     int64_t deadline = mono_ms() + timeout_ms;
     while (!resp->done) {
+        if (startup && startup->cancel && atomic_load(startup->cancel)) return false;
         int r = sd_bus_process(bus, NULL);
         if (r < 0) {
             return false;
@@ -255,7 +187,7 @@ static bool wait_for_portal_response(sd_bus *bus, portal_resp_t *resp, int timeo
         if (rem <= 0) {
             return false;
         }
-        r = sd_bus_wait(bus, (uint64_t)rem * 1000ULL);
+        r = sd_bus_wait(bus, (uint64_t)(rem < 50 ? rem : 50) * 1000ULL);
         if (r < 0 && r != -EINTR) {
             return false;
         }
@@ -264,8 +196,9 @@ static bool wait_for_portal_response(sd_bus *bus, portal_resp_t *resp, int timeo
 }
 
 static bool portal_call_and_wait(sd_bus *bus, sd_bus_message *call,
-                                 const char *req_path, portal_resp_t *resp, int timeout_ms) {
+                                 const char *req_path, portal_resp_t *resp, int timeout_ms, tr_portal_startup_t *startup) {
     memset(resp, 0, sizeof(*resp));
+    if (startup && startup->cancel && atomic_load(startup->cancel)) return false;
     sd_bus_slot *slot = NULL;
     int r = sd_bus_match_signal(bus, &slot, TR_PORTAL_DEST, req_path,
                                 TR_PORTAL_IFACE_REQ, "Response",
@@ -283,6 +216,8 @@ static bool portal_call_and_wait(sd_bus *bus, sd_bus_message *call,
     }
     sd_bus_error_free(&err);
     if (r < 0) {
+        if (startup) snprintf(startup->error, sizeof(startup->error), "%s failed: %s",
+                              sd_bus_message_get_member(call), strerror(-r));
         sd_bus_slot_unref(slot);
         return false;
     }
@@ -300,18 +235,24 @@ static bool portal_call_and_wait(sd_bus *bus, sd_bus_message *call,
             return false;
         }
     }
+    char close_path[256];
+    snprintf(close_path, sizeof(close_path), "%s", actual_path ? actual_path : req_path);
     sd_bus_message_unref(reply);
 
-    bool ok = wait_for_portal_response(bus, resp, timeout_ms);
+    bool ok = wait_for_portal_response(bus, resp, timeout_ms, startup);
     sd_bus_slot_unref(slot);
     if (!ok) {
+        if (startup) snprintf(startup->error, sizeof(startup->error), "%s %s (response %u)",
+            sd_bus_message_get_member(call), resp->done ? "rejected" : "timed out", resp->response);
+        (void)sd_bus_call_method(bus, TR_PORTAL_DEST, close_path,
+                                 TR_PORTAL_IFACE_REQ, "Close", NULL, NULL, "");
         fprintf(stderr, "[portal] %s response: %s (%u)\n",
                 sd_bus_message_get_member(call), resp->done ? "rejected" : "timeout", resp->response);
     }
     return ok;
 }
 
-static bool portal_step_create_session(sd_bus *bus, char *handle_out, size_t handle_cap) {
+static bool portal_step_create_session(sd_bus *bus, char *handle_out, size_t handle_cap, tr_portal_startup_t *startup) {
     char req_tok[64];
     char sess_tok[64];
     char req_path[256];
@@ -331,7 +272,7 @@ static bool portal_step_create_session(sd_bus *bus, char *handle_out, size_t han
     }
 
     portal_resp_t resp;
-    bool ok = portal_call_and_wait(bus, m, req_path, &resp, TR_PORTAL_STEP_TIMEOUT_MS);
+    bool ok = portal_call_and_wait(bus, m, req_path, &resp, TR_PORTAL_STEP_TIMEOUT_MS, startup);
     sd_bus_message_unref(m);
     if (!ok || resp.session_handle[0] == '\0') {
         return false;
@@ -341,7 +282,7 @@ static bool portal_step_create_session(sd_bus *bus, char *handle_out, size_t han
 }
 
 static bool portal_step_select_devices(sd_bus *bus, const char *session_handle,
-                                       const char *restore_token) {
+                                       const char *restore_token, tr_portal_startup_t *startup) {
     char req_tok[64];
     char req_path[256];
     sd_bus_message *m = NULL;
@@ -368,13 +309,13 @@ static bool portal_step_select_devices(sd_bus *bus, const char *session_handle,
     }
 
     portal_resp_t resp;
-    bool ok = portal_call_and_wait(bus, m, req_path, &resp, TR_PORTAL_STEP_TIMEOUT_MS);
+    bool ok = portal_call_and_wait(bus, m, req_path, &resp, TR_PORTAL_STEP_TIMEOUT_MS, startup);
     sd_bus_message_unref(m);
     return ok;
 }
 
 static bool portal_step_select_sources_mode(sd_bus *bus, const char *session_handle,
-                                            uint32_t source_types, uint32_t cursor_mode) {
+                                            uint32_t source_types, uint32_t cursor_mode, tr_portal_startup_t *startup) {
     char req_tok[64];
     char req_path[256];
     sd_bus_message *m = NULL;
@@ -385,7 +326,7 @@ static bool portal_step_select_sources_mode(sd_bus *bus, const char *session_han
     int r = sd_bus_message_append(m, "oa{sv}", session_handle, 4,
                                   "handle_token", "s", req_tok,
                                   "types", "u", source_types,
-                                  "multiple", "b", 0,
+                                  "multiple", "b", source_types == TR_PORTAL_SRC_MONITOR,
                                   "cursor_mode", "u", cursor_mode);
     if (r < 0) {
         sd_bus_message_unref(m);
@@ -393,21 +334,25 @@ static bool portal_step_select_sources_mode(sd_bus *bus, const char *session_han
     }
 
     portal_resp_t resp;
-    bool ok = portal_call_and_wait(bus, m, req_path, &resp, TR_PORTAL_STEP_TIMEOUT_MS);
+    bool ok = portal_call_and_wait(bus, m, req_path, &resp, TR_PORTAL_STEP_TIMEOUT_MS, startup);
     sd_bus_message_unref(m);
     return ok;
 }
 
 static bool portal_step_select_sources(sd_bus *bus, const char *session_handle,
-                                       uint32_t source_types, bool show_cursor) {
-    if (portal_step_select_sources_mode(bus, session_handle, source_types, TR_PORTAL_CURSOR_METADATA)) {
+                                       uint32_t source_types, bool show_cursor, tr_portal_startup_t *startup) {
+    uint32_t modes = 0;
+    int r = sd_bus_get_property_trivial(bus, TR_PORTAL_DEST, TR_PORTAL_PATH,
+        TR_PORTAL_IFACE_SC, "AvailableCursorModes", NULL, 'u', &modes);
+    if (r >= 0 && (modes & TR_PORTAL_CURSOR_METADATA) &&
+        portal_step_select_sources_mode(bus, session_handle, source_types, TR_PORTAL_CURSOR_METADATA, startup)) {
         return true;
     }
     uint32_t fallback = show_cursor ? TR_PORTAL_CURSOR_EMBEDDED : TR_PORTAL_CURSOR_HIDDEN;
-    return portal_step_select_sources_mode(bus, session_handle, source_types, fallback);
+    return portal_step_select_sources_mode(bus, session_handle, source_types, fallback, startup);
 }
 
-static bool portal_step_start(sd_bus *bus, const char *session_handle, portal_resp_t *resp_out) {
+static bool portal_step_start(sd_bus *bus, const char *session_handle, portal_resp_t *resp_out, tr_portal_startup_t *startup) {
     char req_tok[64];
     char req_path[256];
     sd_bus_message *m = NULL;
@@ -422,9 +367,14 @@ static bool portal_step_start(sd_bus *bus, const char *session_handle, portal_re
         return false;
     }
 
-    bool ok = portal_call_and_wait(bus, m, req_path, resp_out, TR_PORTAL_START_TIMEOUT_MS);
+    bool ok = portal_call_and_wait(bus, m, req_path, resp_out, TR_PORTAL_START_TIMEOUT_MS, startup);
     sd_bus_message_unref(m);
-    return ok && resp_out->has_stream;
+    if (!ok || !resp_out->stream_count) {
+        free(resp_out->streams);
+        resp_out->streams = NULL;
+        return false;
+    }
+    return true;
 }
 
 static int portal_step_open_pw_remote(sd_bus *bus, const char *session_handle) {
@@ -454,6 +404,17 @@ static int portal_step_open_pw_remote(sd_bus *bus, const char *session_handle) {
     return dup_fd;
 }
 
+static bool portal_name_has_owner(sd_bus *bus, const char *name) {
+    sd_bus_message *reply = NULL;
+    int owned = 0;
+    int r = sd_bus_call_method(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                               "org.freedesktop.DBus", "NameHasOwner", NULL, &reply,
+                               "s", name);
+    if (r >= 0) r = sd_bus_message_read(reply, "b", &owned);
+    sd_bus_message_unref(reply);
+    return r > 0 && owned;
+}
+
 static int on_portal_session_closed(sd_bus_message *m, void *userdata, sd_bus_error *ret_err) {
     (void)m;
     (void)ret_err;
@@ -476,10 +437,20 @@ static uint64_t pack_stream_size(uint32_t w, uint32_t h) {
     return ((uint64_t)w << 32) | (uint64_t)h;
 }
 
-static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virtual_display) {
+static bool kde_streams_support_eis(const tr_portal_stream_t *streams, size_t count) {
+    if (!streams || count == 0) return false;
+    if (count == 1) return true;
+    for (size_t i = 0; i < count; ++i) {
+        if (!streams[i].mapping_id[0] && !streams[i].has_pos) return false;
+    }
+    return true;
+}
+
+static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virtual_display, tr_portal_startup_t *startup) {
 #ifndef TAILREMOTE_HAS_SDBUS
     (void)show_cursor;
     (void)virtual_display;
+    (void)startup;
     return NULL;
 #else
     sd_bus *bus = NULL;
@@ -501,18 +472,18 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
         const char *tok = (attempt == 0 && has_token) ? saved_token : NULL;
         session_handle[0] = '\0';
 
-        if (!portal_step_create_session(bus, session_handle, sizeof(session_handle))) {
+        if (!portal_step_create_session(bus, session_handle, sizeof(session_handle), startup)) {
             break;
         }
-        if (portal_step_select_devices(bus, session_handle, tok) &&
-            portal_step_select_sources(bus, session_handle, source_types, show_cursor) &&
-            portal_step_start(bus, session_handle, &start_resp)) {
+        if (portal_step_select_devices(bus, session_handle, tok, startup) &&
+            portal_step_select_sources(bus, session_handle, source_types, show_cursor, startup) &&
+            portal_step_start(bus, session_handle, &start_resp, startup)) {
             ok = true;
             break;
         }
         (void)sd_bus_call_method(bus, TR_PORTAL_DEST, session_handle,
                                  TR_PORTAL_IFACE_SESS, "Close", NULL, NULL, "");
-        if (!tok) {
+        if (!tok || (startup && startup->cancel && atomic_load(startup->cancel))) {
             break;
         }
         if (virtual_display) {
@@ -540,6 +511,7 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
     if (!virtual_display) {
         pw_fd = portal_step_open_pw_remote(bus, session_handle);
         if (pw_fd < 0) {
+            free(start_resp.streams);
             (void)sd_bus_call_method(bus, TR_PORTAL_DEST, session_handle,
                                      TR_PORTAL_IFACE_SESS, "Close", NULL, NULL, "");
             sd_bus_unref(bus);
@@ -549,6 +521,7 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
 
     tr_portal_session_t *ps = (tr_portal_session_t *)calloc(1, sizeof(*ps));
     if (!ps) {
+        free(start_resp.streams);
         if (pw_fd >= 0) {
             close(pw_fd);
         }
@@ -564,17 +537,21 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
     pthread_mutex_init(&ps->monitor_join_mu, NULL);
     atomic_init(&ps->open, true);
     ps->is_virtual = virtual_display;
+    ps->uses_mutter = portal_name_has_owner(bus, "org.gnome.Mutter.RemoteDesktop");
+    ps->uses_kde = portal_name_has_owner(bus, "org.freedesktop.impl.portal.desktop.kde");
     atomic_init(&ps->monitor_stop, false);
     ps->monitor_wake_fd = -1;
     snprintf(ps->session_handle, sizeof(ps->session_handle), "%s", session_handle);
-    snprintf(ps->mapping_id, sizeof(ps->mapping_id), "%s", start_resp.mapping_id);
-    ps->has_stream_pos = start_resp.has_pos;
-    ps->stream_x = start_resp.pos_x;
-    ps->stream_y = start_resp.pos_y;
+    snprintf(ps->mapping_id, sizeof(ps->mapping_id), "%s", start_resp.streams[0].mapping_id);
+    ps->has_stream_pos = start_resp.streams[0].has_pos;
+    ps->stream_x = start_resp.streams[0].pos_x;
+    ps->stream_y = start_resp.streams[0].pos_y;
+    ps->streams = start_resp.streams;
+    ps->stream_count = start_resp.stream_count;
     ps->pw_fd = pw_fd;
-    ps->stream_node_id = start_resp.stream_node_id;
+    ps->stream_node_id = start_resp.streams[0].node_id;
     atomic_init(&ps->stream_size_packed,
-                pack_stream_size(start_resp.stream_w, start_resp.stream_h));
+                pack_stream_size(start_resp.streams[0].width, start_resp.streams[0].height));
     ps->bus = bus;
 
     (void)sd_bus_match_signal(ps->bus, &ps->closed_slot, TR_PORTAL_DEST,
@@ -587,21 +564,26 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
         return NULL;
     }
 
-    if (virtual_display && !tr_portal_eis_open(ps)) {
-        tr_portal_session_unref(ps);
-        return NULL;
+    if (virtual_display) {
+        if (!tr_portal_eis_open(ps)) {
+            tr_portal_session_unref(ps);
+            return NULL;
+        }
+    } else if (ps->uses_mutter ||
+               (ps->uses_kde && kde_streams_support_eis(ps->streams, ps->stream_count))) {
+        (void)tr_portal_eis_open(ps);
     }
     tr_portal_monitor_start(ps);
     return ps;
 #endif
 }
 
-tr_portal_session_t *tr_portal_session_open(bool show_cursor) {
-    return portal_session_open_impl(show_cursor, false);
+tr_portal_session_t *tr_portal_session_open(bool show_cursor, tr_portal_startup_t *startup) {
+    return portal_session_open_impl(show_cursor, false, startup);
 }
 
 tr_portal_session_t *tr_portal_session_open_virtual(bool show_cursor) {
-    return portal_session_open_impl(show_cursor, true);
+    return portal_session_open_impl(show_cursor, true, NULL);
 }
 
 tr_portal_session_t *tr_portal_session_ref(tr_portal_session_t *ps) {
@@ -662,6 +644,7 @@ void tr_portal_session_unref(tr_portal_session_t *ps) {
     pthread_mutex_destroy(&ps->monitor_join_mu);
     pthread_mutex_destroy(&ps->cb_mu);
     pthread_mutex_destroy(&ps->mu);
+    free(ps->streams);
     free(ps);
 }
 

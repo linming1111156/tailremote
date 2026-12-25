@@ -14,6 +14,10 @@
         }                                                                       \
     } while (0)
 
+void tr_transfer_monitor_clipboard(tr_transfer_t *t, tr_clipboard_event_cb cb, void *ctx) {
+    (void)t; (void)cb; (void)ctx;
+}
+
 static struct {
     int binary_calls;
     uint8_t binary_buf[64];
@@ -75,6 +79,7 @@ int tailrtc_send_datachannel(tailrtc_t *rtc, const char *utf8, size_t len) {
     return 0;
 }
 
+void tailrtc_set_media_clock(tailrtc_t *rtc, uint64_t host_time_ns) { (void)rtc; (void)host_time_ns; }
 tailrtc_t *tailrtc_create(const tailrtc_config_t *config) { (void)config; return NULL; }
 void tailrtc_destroy(tailrtc_t *rtc) { (void)rtc; }
 int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *frame) { (void)rtc; (void)frame; return 0; }
@@ -135,6 +140,7 @@ void tr_input_set_portal_session(tr_input_t *in, struct tr_portal_session *porta
 void tr_input_destroy(tr_input_t *in) { (void)in; }
 
 tr_capture_t *tr_capture_create(const char *display_id, int fps, tr_frame_cb cb, void *userdata) { (void)display_id; (void)fps; (void)cb; (void)userdata; return NULL; }
+void tr_capture_set_hdr(tr_capture_t *cap, bool hdr) { (void)cap; (void)hdr; }
 void tr_capture_set_show_cursor(tr_capture_t *cap, bool show_cursor) { (void)cap; (void)show_cursor; }
 void tr_capture_stop(tr_capture_t *cap) { (void)cap; }
 void tr_capture_destroy(tr_capture_t *cap) { (void)cap; }
@@ -177,8 +183,11 @@ static void write_le_f32(uint8_t *p, float v) {
 }
 
 int main(void) {
+    tr_host_t host = {0};
+    pthread_mutex_init(&host.mu, NULL);
     tr_session_t s;
     memset(&s, 0, sizeof(s));
+    s.host = &host;
     pthread_mutex_init(&s.media_mu, NULL);
     int dummy_rtc = 1;
     int dummy_input = 1;
@@ -195,6 +204,19 @@ int main(void) {
     CHECK(g_rec.binary_buf[1] == 0x00u);
     CHECK(g_rec.text_dc_calls == 0);
 
+    reset_rec();
+    const char *names[] = {"default", "none", "text", "pointer", "ew-resize", "ns-resize",
+        "nwse-resize", "nesw-resize", "move", "wait", "progress", "crosshair", "not-allowed", "grab", "grabbing"};
+    for (uint8_t shape = 0; shape < 15; ++shape) {
+        tr_host_media_cursor_shape(&s, shape);
+        CHECK(g_rec.binary_calls == shape + 1);
+        CHECK(g_rec.binary_buf[0] == 0x11 && g_rec.binary_buf[1] == strlen(names[shape]));
+        CHECK(g_rec.binary_len == strlen(names[shape]) + 2);
+        CHECK(memcmp(g_rec.binary_buf + 2, names[shape], strlen(names[shape])) == 0);
+        tr_host_media_cursor_shape(&s, shape);
+        CHECK(g_rec.binary_calls == shape + 1);
+        CHECK(g_rec.text_dc_calls == 0);
+    }
     reset_rec();
     atomic_store(&s.codec_mismatch, true);
     tr_host_media_on_datachannel_open(&s, "input");
@@ -290,6 +312,7 @@ int main(void) {
     CHECK(g_rec.settle_calls == 1);
 
     pthread_mutex_destroy(&s.media_mu);
+    pthread_mutex_destroy(&host.mu);
     puts("test_host_media_wire: all checks passed");
     return 0;
 }

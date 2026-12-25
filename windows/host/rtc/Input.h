@@ -11,6 +11,7 @@ public:
 
     explicit Input(RECT bounds, InputSink sink = nullptr, void* sinkCtx = nullptr)
         : bounds_(bounds), sink_(sink), sinkCtx_(sinkCtx) {}
+    RECT bounds() { std::lock_guard lock(mutex_); return bounds_; }
     void setBounds(RECT bounds) { std::lock_guard lock(mutex_); bounds_ = bounds; }
     void receiveBinary(const uint8_t* data, size_t len);
     void release();

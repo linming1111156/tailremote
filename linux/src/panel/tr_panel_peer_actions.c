@@ -39,6 +39,12 @@ static bool has_flatpak_app_cb(const char *app_id, void *ctx) {
     return tr_panel_flatpak_app_installed(app_id);
 }
 
+void tr_panel_open_default_browser(const char *url) {
+    const char *argv[] = { "xdg-open", url, NULL };
+    const char *unset_display[] = { "DISPLAY", NULL };
+    (void)tr_proc_spawn_detached(argv, getenv("WAYLAND_DISPLAY") != NULL ? unset_display : NULL);
+}
+
 static void launch_peer_url(const char *url) {
     if (!is_valid_http_url(url)) return;
     char url_buf[300];
@@ -79,9 +85,7 @@ static void launch_peer_url(const char *url) {
         return;
     }
 
-    const char *argv[] = { "xdg-open", url_buf, NULL };
-    const char *unset_display[] = { "DISPLAY", NULL };
-    (void)tr_proc_spawn_detached(argv, getenv("WAYLAND_DISPLAY") != NULL ? unset_display : NULL);
+    tr_panel_open_default_browser(url_buf);
 }
 
 typedef struct {
@@ -94,7 +98,7 @@ typedef struct {
     char peer_query[256];
     tr_lan_iface_t wol_lans[TR_WOL_MAX_PEER_LANS];
     size_t wol_lan_count;
-    tr_wol_online_peer_t online_peers[TR_TS_MAX_PEERS];
+    tr_wol_online_peer_t online_peers[TR_DISCOVERY_MAX_PEERS];
     size_t online_peer_count;
 } tr_wake_job_t;
 
@@ -172,6 +176,7 @@ static void *wake_worker_main(void *arg) {
         (void)wr;
     }
 
+    tr_wol_online_free(job->online_peers, job->online_peer_count);
     free(job);
     return NULL;
 }
@@ -273,7 +278,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
         if (job->wol_lan_count > 0) {
             memcpy(job->wol_lans, peer->wol_lans, job->wol_lan_count * sizeof(peer->wol_lans[0]));
         }
-        for (size_t oi = 0; oi < p->state.peer_count && job->online_peer_count < TR_TS_MAX_PEERS; ++oi) {
+        for (size_t oi = 0; oi < p->state.peer_count && job->online_peer_count < TR_DISCOVERY_MAX_PEERS; ++oi) {
             const tr_panel_peer_t *op = &p->state.peers[oi];
             if (!op->online || !op->dns[0] || op->wol_lan_count == 0) continue;
             tr_wol_online_peer_t *dst = &job->online_peers[job->online_peer_count++];
@@ -281,6 +286,8 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
             snprintf(dst->id, sizeof(dst->id), "%s", op->id);
             snprintf(dst->name, sizeof(dst->name), "%s", op->hostname);
             snprintf(dst->dns, sizeof(dst->dns), "%s", op->dns);
+            dst->lans = calloc(op->wol_lan_count, sizeof(*dst->lans));
+            if (!dst->lans) { job->online_peer_count--; continue; }
             dst->lan_count = op->wol_lan_count;
             memcpy(dst->lans, op->wol_lans, op->wol_lan_count * sizeof(op->wol_lans[0]));
             dst->available = true;
@@ -292,6 +299,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
             peer->waking_until_ms = now + 20000;
             p->dirty = true;
         } else {
+            tr_wol_online_free(job->online_peers, job->online_peer_count);
             free(job);
             tr_panel_show_toast(p, "Failed to start Wake-on-LAN worker", 2000);
         }

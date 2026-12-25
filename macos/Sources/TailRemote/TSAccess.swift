@@ -27,15 +27,18 @@ struct TSAccess: Sendable {
         let errorDescription: String?
         let isTransient: Bool
         let preservesRemoteOrigin: Bool
+        let exitStatus: Int32?
 
-        init(_ message: String, isTransient: Bool = false, preservesRemoteOrigin: Bool = false) {
+        init(_ message: String, isTransient: Bool = false, preservesRemoteOrigin: Bool = false, exitStatus: Int32? = nil) {
             self.errorDescription = message
             self.isTransient = isTransient
             self.preservesRemoteOrigin = preservesRemoteOrigin
+            self.exitStatus = exitStatus
         }
 
         static let reconnecting = AccessError("Tailscale is reconnecting...", isTransient: true, preservesRemoteOrigin: true)
         static let reconnectingUnconfigured = AccessError("Tailscale is reconnecting...", isTransient: true, preservesRemoteOrigin: false)
+        static let notInstalled = AccessError("Tailscale isn’t installed.")
         static let tunRequired = AccessError(
             "Tailscale userspace networking (TUN=false) is not supported. Enable Tailscale TUN mode (or use Tailscale.app), or use Direct Network."
         )
@@ -111,6 +114,7 @@ struct TSAccess: Sendable {
         let Active: Bool?
         let TailscaleIPs: [String]?
         let CurAddr: String?
+        let PeerRelay: String?
         let Relay: String?
         let LastSeen: String?
 
@@ -127,6 +131,7 @@ struct TSAccess: Sendable {
             self.Active = JSONObject.bool(dict, "Active")
             self.TailscaleIPs = dict["TailscaleIPs"] as? [String]
             self.CurAddr = dict["CurAddr"] as? String
+            self.PeerRelay = dict["PeerRelay"] as? String
             self.Relay = dict["Relay"] as? String
             self.LastSeen = dict["LastSeen"] as? String
         }
@@ -140,6 +145,9 @@ struct TSAccess: Sendable {
             if let cur = CurAddr?.trimmingCharacters(in: .whitespacesAndNewlines), !cur.isEmpty {
                 return "direct"
             }
+            if let peerRelay = PeerRelay?.trimmingCharacters(in: .whitespacesAndNewlines), !peerRelay.isEmpty {
+                return "peer-relay"
+            }
             if let relay = Relay?.trimmingCharacters(in: .whitespacesAndNewlines), !relay.isEmpty {
                 return "relay:\(relay)"
             }
@@ -148,13 +156,8 @@ struct TSAccess: Sendable {
 
         /// Path reported for peer list display.
         var activeNetworkPath: String? {
-            if let cur = CurAddr?.trimmingCharacters(in: .whitespacesAndNewlines), !cur.isEmpty {
-                return "direct"
-            }
-            if Active == true, let relay = Relay?.trimmingCharacters(in: .whitespacesAndNewlines), !relay.isEmpty {
-                return "relay:\(relay)"
-            }
-            return nil
+            guard let path = networkPath else { return nil }
+            return (Active != true && path.hasPrefix("relay:")) ? nil : path
         }
     }
 
@@ -279,13 +282,20 @@ struct TSAccess: Sendable {
     }
 
     static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
+        var foundExecutable = false
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             guard isTrustedExecutable(at: path) else { continue }
-            if (try? run(path, ["--version"])) != nil {
+            do {
+                _ = try run(path, ["--version"])
                 return path
+            } catch let error as AccessError where error.exitStatus == 127
+                && error.localizedDescription.contains(": No such file or directory") {
+                continue
+            } catch {
+                foundExecutable = true
             }
         }
-        throw AccessError("Connect Tailscale to continue.")
+        throw foundExecutable ? AccessError("Connect Tailscale to continue.") : AccessError.notInstalled
     }
 
     static func cachedExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
@@ -580,7 +590,8 @@ struct TSAccess: Sendable {
             throw AccessError(
                 message.isEmpty ? "Tailscale exited with code \(task.terminationStatus)." : message,
                 isTransient: true,
-                preservesRemoteOrigin: preservesRemoteOriginOnFailure
+                preservesRemoteOrigin: preservesRemoteOriginOnFailure,
+                exitStatus: task.terminationStatus
             )
         }
         return output
