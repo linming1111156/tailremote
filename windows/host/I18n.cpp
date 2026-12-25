@@ -94,6 +94,7 @@ constexpr char kEnBlob[] =
     "Remote unlock\0"
     "Allow streaming and unlocking the Windows lock screen and UAC prompts\0"
     "Launch at login\0"
+    "Allow recording\0"
     "Follow System\0"
     "Check for Updates…\0"
     "Update Available\0"
