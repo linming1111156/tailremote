@@ -222,7 +222,6 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   let onModifiersChange = null;
   const macroRuntime = new Map();
-  const physicalMacroTriggersDown = new Set();
   let macroCapture = null;
   let virtualRepeatDelayMs = 500;
   let virtualRepeatIntervalMs = 33;
@@ -258,11 +257,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       if (repeatWhileHeld) existing.repeatWhileHeld = true;
       return;
     }
-    const state = { held: true, cancelled: false, repeatQueued: false, repeatWhileHeld, trigger: mapping.trigger };
+    const state = { held: true, cancelled: false, repeatWhileHeld, trigger: mapping.trigger };
     macroRuntime.set(mapping.id, state);
     try {
       do {
-        state.repeatQueued = false;
         const current = macroMappings().find((item) => item.id === mapping.id);
         if (!current?.enabled || !current.actions.length) break;
         const events = [];
@@ -293,7 +291,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         }
         for (const code of activeCodes) await key('up', code, 0, false);
       } while (state.held && !state.cancelled &&
-        (state.repeatWhileHeld || (state.repeatQueued && physicalMacroTriggersDown.has(state.trigger))) &&
+        state.repeatWhileHeld &&
         macroMappings().some((item) => item.id === mapping.id && item.enabled));
     } finally {
       if (macroRuntime.get(mapping.id) === state) macroRuntime.delete(mapping.id);
@@ -336,11 +334,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   function releasePhysicalMacroTrigger(event) {
     const code = rawKeyCode(event);
     if (!code) return;
-    physicalMacroTriggersDown.delete(code);
     for (const state of macroRuntime.values()) {
       if (state.trigger === code) {
         state.held = false;
-        state.repeatQueued = false;
       }
     }
   }
@@ -671,27 +667,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (matchingMacros.length || activeMacroTrigger) {
       event.preventDefault();
       if (down) {
-        physicalMacroTriggersDown.add(rawKeyCode(event));
-        physicalMacroTriggersDown.add(code);
-        if (event.repeat) {
-          let queued = false;
-          for (const state of macroRuntime.values()) {
-            if (state.trigger === code || state.trigger === physicalCode) {
-              state.repeatQueued = true;
-              queued = true;
-            }
-          }
-          if (!queued) matchingMacros.forEach((mapping) => runMacro(mapping));
-        } else {
-          matchingMacros.forEach((mapping) => runMacro(mapping));
-        }
+        matchingMacros.forEach((mapping) => runMacro(mapping, { repeatWhileHeld: true }));
       } else {
-        physicalMacroTriggersDown.delete(physicalCode);
-        physicalMacroTriggersDown.delete(code);
         for (const state of macroRuntime.values()) {
           if (state.trigger === code || state.trigger === physicalCode) {
             state.held = false;
-            state.repeatQueued = false;
           }
         }
       }
@@ -852,7 +832,6 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   function releaseAll(emitWire = true) {
     for (const state of macroRuntime.values()) { state.held = false; state.cancelled = true; }
     macroRuntime.clear();
-    physicalMacroTriggersDown.clear();
     macroCapture = null;
     suppressedCaptureUps.clear();
     cancelPending?.();
