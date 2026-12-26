@@ -516,6 +516,7 @@ export function initSession({
         lastIceState = pc.iceConnectionState || lastIceState;
         if (pc.connectionState === 'connected') {
           clearAutoReconnect(true);
+          recordingStateHandler(session, 'connected');
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
           ensureVideoPlaying();
           scheduleFirstFrameWatchdog();

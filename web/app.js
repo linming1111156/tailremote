@@ -76,6 +76,7 @@ function startViewer() {
   let viewerHzPending = true;
   let selectionGeneration = 0;
   let uiPreferenceSyncQueue = Promise.resolve();
+  let uiPreferenceSyncReady = false;
 
   const getHost = () => host;
   const getDisplay = () => display;
@@ -142,6 +143,7 @@ function startViewer() {
   function save() {
     if (!display || !prefs) return;
     writeStorage('localStorage', prefKey(), JSON.stringify(Object.fromEntries(Object.entries(prefs).filter(([key]) => key !== 'codec'))));
+    if (!uiPreferenceSyncReady) return;
     const snapshot = JSON.stringify({ display: display.id, macro: prefs.macro ?? null, gamepad: prefs.gamepad ?? null });
     uiPreferenceSyncQueue = uiPreferenceSyncQueue.catch(() => {}).then(() =>
       api('/api/ui-preferences', 'POST', JSON.parse(snapshot)).catch(() => {}),
@@ -457,11 +459,13 @@ function startViewer() {
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
     let sharedUiPreferences = null;
+    uiPreferenceSyncReady = false;
     try {
       await uiPreferenceSyncQueue;
       sharedUiPreferences = await api('/api/ui-preferences?display=' + encodeURIComponent(display.id));
     } catch {}
     if (!isSelectionCurrent(generation)) return;
+    uiPreferenceSyncReady = sharedUiPreferences !== null;
     if (sharedUiPreferences && typeof sharedUiPreferences === 'object') {
       if (Object.prototype.hasOwnProperty.call(sharedUiPreferences, 'macro')) saved.macro = sharedUiPreferences.macro;
       if (Object.prototype.hasOwnProperty.call(sharedUiPreferences, 'gamepad')) saved.gamepad = sharedUiPreferences.gamepad;
@@ -599,7 +603,14 @@ function startViewer() {
     getTransfer: () => transfer,
     getOverlay: () => overlay,
   });
-  session.setRecordingStateHandler((activeSession) => {
+  session.setRecordingStateHandler((activeSession, reason) => {
+    if (reason === 'connected') {
+      activeSession.recordingPending = false;
+      activeSession.recordingResumeRequested = false;
+      if (shouldResumeRecording(activeSession)) return;
+      refreshRecordingButton(activeSession);
+      return;
+    }
     if (activeSession?.recordingResumeRequested) {
       const startWasAccepted = activeSession.recording;
       activeSession.recordingResumeRequested = false;

@@ -250,13 +250,17 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }];
   }
   function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
-  async function runMacro(mapping) {
+  async function runMacro(mapping, { repeatWhileHeld = false } = {}) {
     const existing = macroRuntime.get(mapping.id);
-    if (existing) { existing.held = true; return; }
-    const state = { held: true, cancelled: false, trigger: mapping.trigger };
+    if (existing) {
+      if (repeatWhileHeld) existing.repeatWhileHeld = true;
+      return;
+    }
+    const state = { held: true, cancelled: false, repeatQueued: false, repeatWhileHeld, trigger: mapping.trigger };
     macroRuntime.set(mapping.id, state);
     try {
       do {
+        state.repeatQueued = false;
         const current = macroMappings().find((item) => item.id === mapping.id);
         if (!current?.enabled || !current.actions.length) break;
         const events = [];
@@ -286,7 +290,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
           else activeCodes.delete(event.code);
         }
         for (const code of activeCodes) await key('up', code, 0, false);
-      } while (state.held && !state.cancelled && macroMappings().some((item) => item.id === mapping.id && item.enabled));
+      } while (state.held && !state.cancelled &&
+        (state.repeatWhileHeld || state.repeatQueued) &&
+        macroMappings().some((item) => item.id === mapping.id && item.enabled));
     } finally {
       if (macroRuntime.get(mapping.id) === state) macroRuntime.delete(mapping.id);
     }
@@ -650,9 +656,25 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (matchingMacros.length || activeMacroTrigger) {
       event.preventDefault();
       if (down) {
-        if (!event.repeat) matchingMacros.forEach((mapping) => runMacro(mapping));
+        if (event.repeat) {
+          let queued = false;
+          for (const state of macroRuntime.values()) {
+            if (state.trigger === code) {
+              state.repeatQueued = true;
+              queued = true;
+            }
+          }
+          if (!queued) matchingMacros.forEach((mapping) => runMacro(mapping));
+        } else {
+          matchingMacros.forEach((mapping) => runMacro(mapping));
+        }
       } else {
-        for (const state of macroRuntime.values()) if (state.trigger === code) state.held = false;
+        for (const state of macroRuntime.values()) {
+          if (state.trigger === code) {
+            state.held = false;
+            state.repeatQueued = false;
+          }
+        }
       }
       return;
     }
@@ -909,7 +931,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     startMacroMapping(id) {
       const mapping = macroMappings().find((item) => item.id === id && item.enabled && item.trigger && item.actions.length);
       if (!mapping) return false;
-      runMacro(mapping);
+      runMacro(mapping, { repeatWhileHeld: true });
       return true;
     },
     stopMacroMapping(id) {
