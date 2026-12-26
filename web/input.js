@@ -221,6 +221,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   let onModifiersChange = null;
   const macroRuntime = new Map();
+  const physicalMacroTriggersDown = new Set();
   let macroCapture = null;
   let virtualRepeatDelayMs = 500;
   let virtualRepeatIntervalMs = 33;
@@ -291,7 +292,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         }
         for (const code of activeCodes) await key('up', code, 0, false);
       } while (state.held && !state.cancelled &&
-        (state.repeatWhileHeld || state.repeatQueued) &&
+        (state.repeatWhileHeld || (state.repeatQueued && physicalMacroTriggersDown.has(state.trigger))) &&
         macroMappings().some((item) => item.id === mapping.id && item.enabled));
     } finally {
       if (macroRuntime.get(mapping.id) === state) macroRuntime.delete(mapping.id);
@@ -331,6 +332,18 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
     return true;
   }
+  function releasePhysicalMacroTrigger(event) {
+    const code = rawKeyCode(event);
+    if (!code) return;
+    physicalMacroTriggersDown.delete(code);
+    for (const state of macroRuntime.values()) {
+      if (state.trigger === code) {
+        state.held = false;
+        state.repeatQueued = false;
+      }
+    }
+  }
+  window.addEventListener('keyup', releasePhysicalMacroTrigger, true);
   window.addEventListener('keydown', captureKey, true);
   window.addEventListener('keyup', captureKey, true);
   function startMacroCapture(target, onValue) {
@@ -652,14 +665,17 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       physicalRepeatAt.delete(code);
     }
     const matchingMacros = macroMappings().filter((mapping) => mapping.enabled && mapping.trigger === code);
-    const activeMacroTrigger = [...macroRuntime.values()].some((state) => state.trigger === code);
+    const physicalCode = rawKeyCode(event);
+    const activeMacroTrigger = [...macroRuntime.values()].some((state) => state.trigger === code || state.trigger === physicalCode);
     if (matchingMacros.length || activeMacroTrigger) {
       event.preventDefault();
       if (down) {
+        physicalMacroTriggersDown.add(rawKeyCode(event));
+        physicalMacroTriggersDown.add(code);
         if (event.repeat) {
           let queued = false;
           for (const state of macroRuntime.values()) {
-            if (state.trigger === code) {
+            if (state.trigger === code || state.trigger === physicalCode) {
               state.repeatQueued = true;
               queued = true;
             }
@@ -669,8 +685,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
           matchingMacros.forEach((mapping) => runMacro(mapping));
         }
       } else {
+        physicalMacroTriggersDown.delete(physicalCode);
+        physicalMacroTriggersDown.delete(code);
         for (const state of macroRuntime.values()) {
-          if (state.trigger === code) {
+          if (state.trigger === code || state.trigger === physicalCode) {
             state.held = false;
             state.repeatQueued = false;
           }
@@ -833,6 +851,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   function releaseAll(emitWire = true) {
     for (const state of macroRuntime.values()) { state.held = false; state.cancelled = true; }
     macroRuntime.clear();
+    physicalMacroTriggersDown.clear();
     macroCapture = null;
     suppressedCaptureUps.clear();
     cancelPending?.();
