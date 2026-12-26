@@ -8,6 +8,7 @@ export { canSwapCtrlCmd };
 
 const buttonBits = [1, 4, 2, 8, 16];
 const clamp = (n) => Math.max(0, Math.min(1, n));
+const rawKeyCode = (event) => event?.code && event.code !== 'Unidentified' ? event.code : '';
 
 export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, getMacroConfig, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
   const rawTransmit = send;
