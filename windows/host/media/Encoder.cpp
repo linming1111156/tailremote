@@ -367,7 +367,10 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(hevc ? std::min(7200, fps_ * 240) : fps_ * 4));
+    // Keep HEVC keyframes on a fixed three-minute cadence for episode recordings.
+    // H.264 retains its shorter four-second GOP for quicker recovery.
+    const UINT32 gopFrames = static_cast<UINT32>(hevc ? fps_ * 180 : fps_ * 4);
+    setCodecU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, gopFrames);
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
 
     ComPtr<IMFMediaType> outType;
