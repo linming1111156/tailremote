@@ -369,12 +369,16 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             outDoc.root().set("sdp", sdp);
             return reply(res, outDoc);
         }
+        const auto sessionDiag = session->diagnostics();
         auto& s = *session->stats;
         std::lock_guard lock(s.mutex);
         auto doc = MutJsonDoc::object();
         doc.root().set("encoderImplementation", s.backend)
                   .set("powerEfficientEncoder", !s.backend.empty() && s.backend != "h264_mf_software")
                   .set("framesEncoded", s.frames)
+                  .set("peerMessagesReceived", sessionDiag.peerMessagesReceived)
+                  .set("rtcpReportsReceived", sessionDiag.rtcpReportsReceived)
+                  .set("transportFramesSent", sessionDiag.transportFramesSent)
                   .set("frameWidth", s.width)
                   .set("frameHeight", s.height)
                   .set("targetBitrate", s.targetBitrate)

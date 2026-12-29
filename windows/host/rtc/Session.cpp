@@ -176,6 +176,10 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     if (!msg.empty() && msg.front() == '{') {
         if (auto doc = JsonDoc::parse(msg); doc && doc["type"].isString()) {
             const auto type = doc["type"].str();
+            if (type == "keepalive") {
+                self->sendMessage(R"({"type":"keepalive-ack"})");
+                return;
+            }
             if (type == "recording-start") {
                 const bool started = self->startRecordingEpisode();
                 self->sendMessage(std::string(R"({"type":"recording-state","allowed":)") +
@@ -610,6 +614,9 @@ SessionDiag Session::diagnostics() const {
     } else if (transport_) {
         tailrtc_stats_t st{};
         tailrtc_get_stats(transport_, &st);
+        d.peerMessagesReceived = peerEventCount_.load(std::memory_order_relaxed);
+        d.rtcpReportsReceived = st.rtcp_rr_received;
+        d.transportFramesSent = st.frames_sent;
         if (st.connected) {
             d.connectionState = "connected";
             d.iceState = "connected";

@@ -44,6 +44,9 @@ struct SessionDiag {
     int framesEncoded = 0;
     bool hdr = false;
     uint64_t connectedAtMs = 0;
+    uint64_t peerMessagesReceived = 0;
+    uint64_t rtcpReportsReceived = 0;
+    uint64_t transportFramesSent = 0;
 };
 
 class Session {

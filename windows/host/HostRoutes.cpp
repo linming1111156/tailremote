@@ -336,7 +336,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 .set("width", d.width)
                 .set("height", d.height)
                 .set("fps", d.fps)
-                .set("framesEncoded", d.framesEncoded);
+                .set("framesEncoded", d.framesEncoded)
+                .set("peerMessagesReceived", d.peerMessagesReceived)
+                .set("rtcpReportsReceived", d.rtcpReportsReceived)
+                .set("transportFramesSent", d.transportFramesSent);
             if (!d.encoder.empty()) item.set("encoder", d.encoder);
             if (!d.capture.empty()) item.set("capture", d.capture);
             if (!d.colorConvert.empty()) item.set("colorConvert", d.colorConvert);
