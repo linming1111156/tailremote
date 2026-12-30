@@ -241,7 +241,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
         [this](const EncodedPacket& p, uint32_t rtpTs90k, int64_t hostTimestampNs) {
             if (closed_.load(std::memory_order_acquire) ||
                 !connected_.load(std::memory_order_acquire) || !transport_ || !p.data || p.size == 0) return;
-            recordVideoPacket(p, hostTimestampNs);
+            recordVideoPacket(p, hostTimestampNs, rtpTs90k);
             tailrtc_video_frame_t vf{};
             vf.codec = negotiatedCodec_;
             vf.data = p.data;
@@ -266,7 +266,9 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
             if (slen > 0) std::memcpy(frame.data() + 2, shape, slen);
             sendBinary(frame);
         },
-        hdr);
+        hdr, [this](uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds) {
+            recordCursorSample(rtpTs90k, captureQpcNs, bounds);
+        });
     std::lock_guard lock(videoMutex_);
     video_ = std::move(pipeline);
     if (hasTransportTarget_) {
@@ -319,10 +321,10 @@ bool Session::recordingEpisodeActive() const {
     return recorder_ != nullptr;
 }
 
-void Session::recordVideoPacket(const EncodedPacket& packet, int64_t hostTimestampNs) {
+void Session::recordVideoPacket(const EncodedPacket& packet, int64_t hostTimestampNs, uint32_t rtpTs90k) {
     std::lock_guard lock(recorderMutex_);
     if (!recorder_ || !packet.data || packet.size == 0) return;
-    recorder_->appendVideoPacket(hostTimestampNs, packet.data, packet.size, packet.key);
+    recorder_->appendVideoPacket(hostTimestampNs, rtpTs90k, packet.data, packet.size, packet.key);
     int width = 0, height = 0;
     {
         std::lock_guard statsLock(stats->mutex);
@@ -330,6 +332,11 @@ void Session::recordVideoPacket(const EncodedPacket& packet, int64_t hostTimesta
         height = stats->height;
     }
     recorder_->setVideoFormat(width, height, stats->captureFps.load(std::memory_order_relaxed));
+}
+
+void Session::recordCursorSample(uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds) {
+    std::lock_guard lock(recorderMutex_);
+    if (recorder_) recorder_->appendCursorSample(rtpTs90k, captureQpcNs, bounds);
 }
 
 void Session::recordInputPacket(const uint8_t* data, size_t len) {

@@ -91,7 +91,8 @@ private:
     bool startRecordingEpisode();
     void stopRecordingEpisode();
     bool recordingEpisodeActive() const;
-    void recordVideoPacket(const EncodedPacket& packet, int64_t hostTimestampNs);
+    void recordVideoPacket(const EncodedPacket& packet, int64_t hostTimestampNs, uint32_t rtpTs90k);
+    void recordCursorSample(uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds);
     void recordInputPacket(const uint8_t* data, size_t len);
     void configureStream(int fps, int maxBitrate);
     void startVideoLocked(VideoCodec codec, H264Profile h264Profile, CaptureFitPolicy fitPolicy, bool hdr = false);

@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <windows.h>
 
 namespace tv {
 
@@ -22,7 +23,8 @@ public:
     int64_t startHostNs() const { return startHostNs_; }
     void setCodec(bool hevc);
     void setVideoFormat(int width, int height, int fps);
-    void appendVideoPacket(int64_t hostNs, const uint8_t* data, size_t size, bool key);
+    void appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const uint8_t* data, size_t size, bool key);
+    void appendCursorSample(uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds);
     void appendInputPacket(const uint8_t* data, size_t size);
 
 private:
@@ -51,6 +53,7 @@ private:
     uint64_t videoPacketsBeforeKeyframe_ = 0;
     uint64_t videoTimestampsBeforeStart_ = 0;
     uint64_t inputPacketsWritten_ = 0;
+    uint64_t cursorSamplesWritten_ = 0;
     int64_t lastVideoPacketArrivalNs_ = 0;
     int64_t lastVideoStallReportNs_ = 0;
     bool noVideoPacketsReported_ = false;
@@ -59,6 +62,7 @@ private:
     std::ofstream video_;
     std::ofstream frames_;
     std::ofstream events_;
+    std::ofstream cursorSamples_;
     std::ofstream diagnostics_;
     std::jthread monitorThread_;
 };

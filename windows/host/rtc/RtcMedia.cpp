@@ -22,14 +22,16 @@ VideoPipeline::VideoPipeline(Display display,
                              std::function<void()> onFatalStop,
                              std::function<void(bool)> onCursorEmbedded,
                              std::function<void(const char*)> onCursorShape,
-                             bool hdr)
+                             bool hdr,
+                             std::function<void(uint32_t, uint64_t, RECT)> onFrameCursor)
     : targetBitrate_(std::max(300000, initialBitrate)) {
     worker_ = std::jthread([this, display, stats = std::move(stats), codec, h264Profile, fitPolicy, hdr,
                             onPacket = std::move(onPacket),
                             onBoundsChanged = std::move(onBoundsChanged),
                             onFatalStop = std::move(onFatalStop),
                             onCursorEmbedded = std::move(onCursorEmbedded),
-                            onCursorShape = std::move(onCursorShape)](std::stop_token stop) {
+                            onCursorShape = std::move(onCursorShape),
+                            onFrameCursor = std::move(onFrameCursor)](std::stop_token stop) {
         Display currentDisplay = display;
         bool hdrFallback = false;
         int consecutiveErrors = 0;
@@ -429,6 +431,10 @@ VideoPipeline::VideoPipeline(Display display,
                                 const uint64_t captureNs = changed ? desktop->captureTimeNs() : mediaNowNs();
                                 const uint64_t ptsUs = tr_media_video_pts_us(&lastVideoPtsUs, captureNs / 1000ULL);
                                 const uint32_t rtpTs90k = static_cast<uint32_t>(ptsUs * 9ULL / 100ULL);
+                                // Window capture can have a different crop from GetWindowRect.
+                                // Only report normalized desktop coordinates for monitor capture.
+                                if (onFrameCursor) onFrameCursor(rtpTs90k, captureNs,
+                                    currentDisplay.window ? RECT{} : currentDisplay.bounds);
                                 const bool isStaticSettle = !changed && !key;
                                 encOk = desktop->texture()
                                     ? encoder->encode(desktop->texture(), rtpTs90k, key, &encErr, isStaticSettle)

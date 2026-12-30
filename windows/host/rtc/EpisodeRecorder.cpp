@@ -1,5 +1,6 @@
 #include "EpisodeRecorder.h"
 #include "../SettingsStore.h"
+#include "../media/MediaClock.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <shlobj.h>
@@ -93,13 +94,15 @@ EpisodeRecorder::EpisodeRecorder() : startHostNs_(steadyNowNs()) {
     video_.open(dir / L"video.annexb", std::ios::binary | std::ios::trunc);
     frames_.open(dir / L"frames.jsonl", std::ios::binary | std::ios::trunc);
     events_.open(dir / L"events.jsonl", std::ios::binary | std::ios::trunc);
-    valid_ = video_.is_open() && frames_.is_open() && events_.is_open();
+    cursorSamples_.open(dir / L"cursor-samples.jsonl", std::ios::binary | std::ios::trunc);
+    valid_ = video_.is_open() && frames_.is_open() && events_.is_open() && cursorSamples_.is_open();
     if (!valid_) {
         writeDiagnosticLocked("error", "episode_file_open_failed", "One or more recording data files could not be opened");
         return;
     }
     frames_ << "{\"type\":\"schema\",\"timestamp_unit\":\"ns_from_episode_start\",\"segment_duration_ms\":3000}\n";
     events_ << "{\"type\":\"schema\",\"timestamp_unit\":\"ns_from_episode_start\",\"segment_duration_ms\":3000}\n";
+    cursorSamples_ << "{\"type\":\"schema\",\"source\":\"windows_system_cursor\",\"timestamp_unit\":\"ns_from_episode_start\"}\n";
     writeDiagnosticLocked("info", "episode_started", "Recording files opened");
     monitorThread_ = std::jthread([this](std::stop_token stop) { monitorVideo(stop); });
 }
@@ -118,6 +121,7 @@ EpisodeRecorder::~EpisodeRecorder() {
     video_.close();
     frames_.close();
     events_.close();
+    cursorSamples_.close();
     diagnostics_.close();
     writeManifest(end);
 }
@@ -140,7 +144,7 @@ void EpisodeRecorder::setVideoFormat(int width, int height, int fps) {
     }
 }
 
-void EpisodeRecorder::appendVideoPacket(int64_t hostNs, const uint8_t* data, size_t size, bool key) {
+void EpisodeRecorder::appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const uint8_t* data, size_t size, bool key) {
     if (!data || size == 0) return;
     std::lock_guard lock(mutex_);
     if (!valid_) return;
@@ -177,6 +181,7 @@ void EpisodeRecorder::appendVideoPacket(int64_t hostNs, const uint8_t* data, siz
         return;
     }
     frames_ << "{\"t_ns\":" << t << ",\"segment\":" << (t / kSegmentNs)
+            << ",\"rtp_ts_90khz\":" << rtpTs90k
             << ",\"offset\":" << videoOffset_ << ",\"bytes\":" << size
             << ",\"key\":" << (key ? "true" : "false") << "}\n";
     videoOffset_ += size;
@@ -190,6 +195,39 @@ void EpisodeRecorder::appendVideoPacket(int64_t hostNs, const uint8_t* data, siz
         flushDataLocked();
         lastFlushedSegment_ = segment;
     }
+}
+
+void EpisodeRecorder::appendCursorSample(uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds) {
+    std::lock_guard lock(mutex_);
+    if (!valid_) return;
+    CURSORINFO cursor{sizeof(cursor)};
+    const bool available = GetCursorInfo(&cursor) != FALSE;
+    const uint64_t sampleQpcNs = mediaNowNs();
+    const int64_t sampleHostNs = steadyNowNs();
+    const int64_t sampleT = relativeNs(sampleHostNs);
+    // Convert the capture clock to the host steady clock using the adjacent readings.
+    const int64_t captureHostNs = sampleHostNs + (static_cast<int64_t>(captureQpcNs) - static_cast<int64_t>(sampleQpcNs));
+    const bool hasBounds = bounds.right > bounds.left && bounds.bottom > bounds.top;
+    const bool inBounds = available && hasBounds && cursor.ptScreenPos.x >= bounds.left && cursor.ptScreenPos.x < bounds.right &&
+                          cursor.ptScreenPos.y >= bounds.top && cursor.ptScreenPos.y < bounds.bottom;
+    cursorSamples_ << "{\"type\":\"system_cursor\",\"t_ns\":" << sampleT
+                   << ",\"rtp_ts_90khz\":" << rtpTs90k << ",\"capture_t_ns\":";
+    if (captureHostNs >= startHostNs_) cursorSamples_ << relativeNs(captureHostNs);
+    else cursorSamples_ << "null";
+    cursorSamples_ << ",\"available\":" << (available ? "true" : "false")
+                   << ",\"visible\":" << (available && (cursor.flags & CURSOR_SHOWING) ? "true" : "false")
+                   << ",\"in_bounds\":" << (inBounds ? "true" : "false");
+    if (available) cursorSamples_ << ",\"screen_x\":" << cursor.ptScreenPos.x << ",\"screen_y\":" << cursor.ptScreenPos.y;
+    if (hasBounds) cursorSamples_ << ",\"bounds\":[" << bounds.left << ',' << bounds.top << ',' << bounds.right << ',' << bounds.bottom << ']';
+    if (inBounds) {
+        cursorSamples_ << ",\"x\":" << double(cursor.ptScreenPos.x - bounds.left) / std::max<LONG>(1, bounds.right - bounds.left - 1)
+                       << ",\"y\":" << double(cursor.ptScreenPos.y - bounds.top) / std::max<LONG>(1, bounds.bottom - bounds.top - 1);
+    }
+    cursorSamples_ << "}\n";
+    if (!cursorSamples_) {
+        writeDiagnosticLocked("error", "cursor_sample_write_failed", "Writing cursor-samples.jsonl failed");
+        valid_ = false;
+    } else ++cursorSamplesWritten_;
 }
 
 void EpisodeRecorder::appendInputPacket(const uint8_t* data, size_t size) {
@@ -279,6 +317,11 @@ void EpisodeRecorder::flushDataLocked() {
         writeDiagnosticLocked("error", "input_event_flush_failed", "Flushing events.jsonl failed");
         valid_ = false;
     }
+    cursorSamples_.flush();
+    if (cursorSamples_.is_open() && !cursorSamples_) {
+        writeDiagnosticLocked("error", "cursor_sample_flush_failed", "Flushing cursor-samples.jsonl failed");
+        valid_ = false;
+    }
 }
 
 void EpisodeRecorder::writeDiagnosticLocked(const char* level, const char* event, const char* message) {
@@ -337,11 +380,13 @@ void EpisodeRecorder::writeManifest(int64_t endHostNs) {
         << "  \"video_packets_before_first_keyframe\": " << videoPacketsBeforeKeyframe_ << ",\n"
         << "  \"video_timestamps_before_episode_start\": " << videoTimestampsBeforeStart_ << ",\n"
         << "  \"input_events_written\": " << inputPacketsWritten_ << ",\n"
+        << "  \"cursor_samples_written\": " << cursorSamplesWritten_ << ",\n"
         << "  \"segment_duration_ms\": 3000,\n"
         << "  \"video\": {\"file\": \"video.annexb\", \"width\": " << width_
         << ", \"height\": " << height_ << ", \"fps\": " << fps_ << ", \"codec\": \""
         << (hevc_ ? "H265" : "H264") << "\", \"format\": \"Annex-B\", \"frames\": \"frames.jsonl\"},\n"
         << "  \"events\": \"events.jsonl\",\n"
+        << "  \"cursor_samples\": \"cursor-samples.jsonl\",\n"
         << "  \"diagnostics\": \"recording-diagnostics.jsonl\"\n}\n";
 }
 

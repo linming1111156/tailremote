@@ -46,7 +46,8 @@ public:
                   std::function<void()> onFatalStop = {},
                   std::function<void(bool)> onCursorEmbedded = {},
                   std::function<void(const char*)> onCursorShape = {},
-                  bool hdr = false);
+                  bool hdr = false,
+                  std::function<void(uint32_t, uint64_t, RECT)> onFrameCursor = {});
     ~VideoPipeline();
 
     void setTargetBitrate(int bps);
