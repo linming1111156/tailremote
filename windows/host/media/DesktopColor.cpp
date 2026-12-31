@@ -87,9 +87,11 @@ float3 rgb;
 if(ori.x!=uint(dstWidth)||ori.y!=uint(dstHeight)){
 float2 invDst=1.0/float2(dstWidth,dstHeight);
 float2 base=float2(2.0,2.0)*floor(i.pos.xy);
-float3 rgbL=toSrgb(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(0.0,1.0))*invDst),0).rgb);
-float3 rgbR=toSrgb(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(1.0,1.0))*invDst),0).rgb);
-rgb=0.5*(rgbL+rgbR);
+float3 rgb00=toSrgb(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(0.5,0.5))*invDst),0).rgb);
+float3 rgb10=toSrgb(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(1.5,0.5))*invDst),0).rgb);
+float3 rgb01=toSrgb(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(0.5,1.5))*invDst),0).rgb);
+float3 rgb11=toSrgb(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(1.5,1.5))*invDst),0).rgb);
+rgb=0.25*(rgb00+rgb10+rgb01+rgb11);
 }else if(mode==0u){
 float2 inv=1.0/float2(ori.x,ori.y);
 float2 base=float2(2.0,2.0)*floor(i.pos.xy);
@@ -163,9 +165,11 @@ float3 pq;
 if(ori.x!=uint(dstWidth)||ori.y!=uint(dstHeight)){
 float2 invDst=1.0/float2(dstWidth,dstHeight);
 float2 base=float2(2.0,2.0)*floor(i.pos.xy);
-float3 pqL=toPq2020(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(0.0,1.0))*invDst),0).rgb);
-float3 pqR=toPq2020(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(1.0,1.0))*invDst),0).rgb);
-pq=0.5*(pqL+pqR);
+float3 pq00=toPq2020(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(0.5,0.5))*invDst),0).rgb);
+float3 pq10=toPq2020(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(1.5,0.5))*invDst),0).rgb);
+float3 pq01=toPq2020(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(0.5,1.5))*invDst),0).rgb);
+float3 pq11=toPq2020(srcTex.SampleLevel(srcSampler,mapSrcUv((base+float2(1.5,1.5))*invDst),0).rgb);
+pq=0.25*(pq00+pq10+pq01+pq11);
 }else{
 int2 p=2*int2(i.pos.xy);
 int maxX=int(ori.x)-1;

@@ -3,6 +3,7 @@
 #include "../media/MediaClock.h"
 #include "../media/CapturePolicy.h"
 #include "../media/DesktopSync.h"
+#include "../media/SceneRateBudget.h"
 #include "media_clock.h"
 #include <roapi.h>
 #include <algorithm>
@@ -41,7 +42,10 @@ VideoPipeline::VideoPipeline(Display display,
         const char* lastCursorShape = "default";
         constexpr int kMaxConsecutiveErrors = 15;
         const auto epoch = std::chrono::steady_clock::now();
-        const int64_t epochHostNs = std::chrono::duration_cast<std::chrono::nanoseconds>(epoch.time_since_epoch()).count();
+        // Capture timestamps use QPC; recorder timestamps use steady_clock.
+        // Measure their offset once rather than adding the pipeline start time.
+        const int64_t captureClockToHostNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            epoch.time_since_epoch()).count() - static_cast<int64_t>(mediaNowNs());
         bool respawnedForDesktop = false;
         uint64_t lastVideoPtsUs = 0;
 
@@ -124,6 +128,8 @@ VideoPipeline::VideoPipeline(Display display,
             }
 
             SoftwareBridgeRecoveryState bridgeRecovery{};
+            auto captureRateSampleStart = std::chrono::steady_clock::now();
+            int captureUpdatesInSample = 0;
             auto applyBridgeRecoveryPolicy = [&](Desktop& d) {
                 const uint64_t nowMs = GetTickCount64();
                 if (bridgeRecovery.probedPid != 0 && d.isSoftwareCapture()) {
@@ -135,11 +141,16 @@ VideoPipeline::VideoPipeline(Display display,
                     suppressedPid,
                     suppressedPid != 0u ? bridgeRecovery.suppressedUntilMs : 0u);
             };
-            auto attachEncoderCallback = [&](Encoder& enc, std::atomic_uint64_t& packetCount) {
-                enc.setPacketCallback([stats, &onPacket, &packetCount, epochHostNs](const EncodedPacket& p) {
+            auto attachEncoderCallback = [&](Encoder& enc, std::atomic_uint64_t& packetCount, int width, int height, int fps) {
+                enc.setPacketCallback([stats, &onPacket, &packetCount, captureClockToHostNs, width, height, fps](const EncodedPacket& p) {
                     packetCount.fetch_add(1, std::memory_order_relaxed);
-                    const int64_t hostNs = epochHostNs + (p.pts * 1'000'000'000LL) / 90'000LL;
-                    if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts), hostNs);
+                    const int64_t hostNs = captureClockToHostNs + tr_media_video_ticks_to_ns(p.pts);
+                    EncodedPacket frame = p;
+                    frame.width = width;
+                    frame.height = height;
+                    frame.fps = fps;
+                    if (onPacket) onPacket(frame, static_cast<uint32_t>(p.pts), hostNs);
+                    stats->encodedBytes.fetch_add(p.size, std::memory_order_relaxed);
                     std::lock_guard lock(stats->mutex);
                     stats->frames++;
                     stats->seconds += p.encodeSeconds;
@@ -172,6 +183,7 @@ VideoPipeline::VideoPipeline(Display display,
                 int openedFps = 0;
                 int appliedBitrate = 0;
                 bool encoderForCpuInput = false;
+                SceneRateBudget sceneBudget;
 
                 if (pendingSwitch) {
                     const int initFps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
@@ -226,7 +238,7 @@ VideoPipeline::VideoPipeline(Display display,
                     encoderForCpuInput = (desktop->texture() == nullptr);
                     encoderPackets.store(0, std::memory_order_release);
                     encoderWatchdog.reset(isHardwareEncoderImplementation(implementation));
-                    attachEncoderCallback(*encoder, encoderPackets);
+                    attachEncoderCallback(*encoder, encoderPackets, desktop->width(), desktop->height(), initFps);
                     {
                         std::lock_guard lk(switchMutex_);
                         if (cancelledSeq_ >= pendingSeq) {
@@ -281,6 +293,7 @@ VideoPipeline::VideoPipeline(Display display,
                     int settleRemaining = 0;
                     int lastPacedFps = 0;
                     auto lastSent = std::chrono::steady_clock::time_point{};
+                    auto lastKeyRequest = std::chrono::steady_clock::time_point{};
                     auto next = std::chrono::steady_clock::now();
                     auto stillInterval = [&]() -> std::chrono::milliseconds {
                         static constexpr int kSettleIntervalsMs[6] = {35, 50, 70, 95, 120, 150};
@@ -321,8 +334,13 @@ VideoPipeline::VideoPipeline(Display display,
                             next = std::chrono::steady_clock::now();
                             stats->forceKeyFrame.store(true, std::memory_order_release);
                         }
-                        const bool kfPending = stats->forceKeyFrame.load(std::memory_order_relaxed);
                         const auto beforeCapture = std::chrono::steady_clock::now();
+                        // Frame-count GOPs stretch out during still scenes. Request an
+                        // HEVC keyframe on wall time as well, for seekable recordings.
+                        const bool periodicKey = codec == VideoCodec::H265 &&
+                            (lastKeyRequest == std::chrono::steady_clock::time_point{} ||
+                             beforeCapture - lastKeyRequest >= std::chrono::minutes(3));
+                        const bool kfPending = periodicKey || stats->forceKeyFrame.load(std::memory_order_relaxed);
                         const auto frameInterval = std::chrono::microseconds(1000000 / fps);
                         const int displayHz = currentDisplay.refreshRate > 0 ? currentDisplay.refreshRate : 60;
                         const bool nativeRate = (fps >= displayHz - 1);
@@ -377,6 +395,19 @@ VideoPipeline::VideoPipeline(Display display,
                             break;
                         }
                         const bool changed = (res == CaptureResult::Frame);
+                        const int transportRate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
+                        const int sceneRate = sceneBudget.update(now, changed, fps, transportRate,
+                            stats->encodedBytes.load(std::memory_order_relaxed));
+                        stats->encodedBitrate.store(sceneBudget.measuredBitrate(), std::memory_order_relaxed);
+                        if (changed) ++captureUpdatesInSample;
+                        const auto captureRateSampleNow = std::chrono::steady_clock::now();
+                        const auto captureRateSampleElapsed = captureRateSampleNow - captureRateSampleStart;
+                        if (captureRateSampleElapsed >= std::chrono::seconds(1)) {
+                            const double elapsedSeconds = std::chrono::duration<double>(captureRateSampleElapsed).count();
+                            stats->captureUpdateFps.store(captureUpdatesInSample / elapsedSeconds, std::memory_order_relaxed);
+                            captureUpdatesInSample = 0;
+                            captureRateSampleStart = captureRateSampleNow;
+                        }
                         if (changed) {
                             if (!desktop->isSoftwareCapture()) {
                                 resetSoftwareBridgeRecovery(bridgeRecovery);
@@ -390,15 +421,20 @@ VideoPipeline::VideoPipeline(Display display,
                         bool encoded = false;
                         // Resend a still frame on a fast post-motion settle burst, then every 250 ms.
                         if (valid && (changed || kfPending || now - lastSent >= stillInterval())) {
-                            if (encoder && ((rateChange && !firstPending) || encoderForCpuInput != desktop->isSoftwareCapture())) {
+                            int rate = sceneRate;
+                            bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel) || periodicKey;
+                            // The encoder's media type and GOP are configured with openedFps.
+                            // Reopen on every cadence change, including 120 -> 60, so
+                            // timestamps, rate control and keyframe intervals agree.
+                            if (encoder && (fps != openedFps || (rateChange && !firstPending) ||
+                                            encoderForCpuInput != desktop->isSoftwareCapture())) {
                                 encoder.reset();
                                 encoderPackets.store(0, std::memory_order_release);
                                 encoderWatchdog.reset(false);
                                 failed.clear();
                             }
                             if (!encoder && onSize) onSize({desktop->width(), desktop->height()});
-                            bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
-                            int rate = targetBitrate_.load(std::memory_order_relaxed);
+                            key = key || stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
                             if (changed) {
                                 rate = tr_video_frame_rate(&lastContentUs, desktop->captureTimeNs() / 1000,
                                     fps, rate, stats->motionLimit.load(std::memory_order_relaxed), key || !encoder);
@@ -425,7 +461,7 @@ VideoPipeline::VideoPipeline(Display display,
                                     encoderForCpuInput = (desktop->texture() == nullptr);
                                     encoderPackets.store(0, std::memory_order_release);
                                     encoderWatchdog.reset(isHardwareEncoderImplementation(implementation));
-                                    attachEncoderCallback(*encoder, encoderPackets);
+                                    attachEncoderCallback(*encoder, encoderPackets, desktop->width(), desktop->height(), fps);
                                     key = true;
                                     std::lock_guard lock(stats->mutex);
                                     stats->backend = implementation;
@@ -436,7 +472,9 @@ VideoPipeline::VideoPipeline(Display display,
                                     stats->error.clear();
                                     stats->errorCode.clear();
                                 }
-                            } else if (appliedBitrate != rate) {
+                            } else if (appliedBitrate != rate &&
+                                       (appliedBitrate > transportRate ||
+                                        std::abs(static_cast<double>(appliedBitrate) - rate) >= std::max(10000.0, rate * 0.02))) {
                                 encoder->setBitrate(rate);
                                 appliedBitrate = rate;
                                 std::lock_guard lock(stats->mutex);
@@ -446,15 +484,18 @@ VideoPipeline::VideoPipeline(Display display,
                             if (encOk) {
                                 const uint64_t captureNs = changed ? desktop->captureTimeNs() : mediaNowNs();
                                 const uint64_t ptsUs = tr_media_video_pts_us(&lastVideoPtsUs, captureNs / 1000ULL);
-                                const uint32_t rtpTs90k = static_cast<uint32_t>(ptsUs * 9ULL / 100ULL);
+                                // Keep the full timestamp through the encoder. Only
+                                // the wire RTP timestamp wraps at 32 bits.
+                                const int64_t pts90k = static_cast<int64_t>(tr_media_video_pts_90k(ptsUs));
+                                const uint32_t rtpTs90k = static_cast<uint32_t>(pts90k);
                                 // Window capture can have a different crop from GetWindowRect.
                                 // Only report normalized desktop coordinates for monitor capture.
                                 if (onFrameCursor) onFrameCursor(rtpTs90k, captureNs,
                                     currentDisplay.window ? RECT{} : currentDisplay.bounds);
                                 const bool isStaticSettle = !changed && !key;
                                 encOk = desktop->texture()
-                                    ? encoder->encode(desktop->texture(), rtpTs90k, key, &encErr, isStaticSettle)
-                                    : encoder->encodeNv12(desktop->nv12Data(), rtpTs90k, key, &encErr, isStaticSettle);
+                                    ? encoder->encode(desktop->texture(), pts90k, key, &encErr, isStaticSettle)
+                                    : encoder->encodeNv12(desktop->nv12Data(), pts90k, key, &encErr, isStaticSettle);
                                 if (encOk) {
                                     const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - epoch).count();
                                     if (encoderWatchdog.recordSubmitAndCheckStalled(
@@ -466,6 +507,7 @@ VideoPipeline::VideoPipeline(Display display,
                             }
 
                             if (encOk) {
+                                if (key) lastKeyRequest = now;
                                 lastSent = now;
                                 if (!changed && settleRemaining > 0) --settleRemaining;
                                 encoded = true;

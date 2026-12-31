@@ -64,6 +64,7 @@
   "conn.reverseControl": "{name} 正在控制此设备。切换后将断开对方的远程连接。",
   "conn.kept": "已保留现有连接。",
   "toolbar.aria": "桌面控制栏",
+  "toolbar.move": "移动工具栏（拖动或使用方向键）",
   "toolbar.pin": "固定工具栏",
   "toolbar.pinTitle": "固定工具栏（保持常显）",
   "toolbar.unpinTitle": "取消固定（自动隐藏）",

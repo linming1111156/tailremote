@@ -144,7 +144,8 @@ void EpisodeRecorder::setVideoFormat(int width, int height, int fps) {
     }
 }
 
-void EpisodeRecorder::appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const uint8_t* data, size_t size, bool key) {
+void EpisodeRecorder::appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const uint8_t* data, size_t size, bool key,
+                                       int width, int height, int fps) {
     if (!data || size == 0) return;
     std::lock_guard lock(mutex_);
     if (!valid_) return;
@@ -156,17 +157,21 @@ void EpisodeRecorder::appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const
             ++videoPacketsBeforeKeyframe_;
             return;
         }
-        // The encoder PTS clock starts with the video pipeline, which may have
-        // been running long before the user starts an episode. Anchor that PTS
-        // clock to the host steady clock when the first keyframe for this
-        // episode arrives so earlier pipeline uptime does not discard all data.
-        videoTimestampOffsetNs_ = lastVideoPacketArrivalNs_ - hostNs;
-        videoTimestampCalibrated_ = true;
+        // The first accepted encoder packet defines the episode's initial format.
+        if (width > 0 && height > 0 && fps > 0) {
+            width_ = width;
+            height_ = height;
+            fps_ = fps;
+        }
+        // The pipeline converts capture time into the host steady clock before
+        // encoding. Do not shift video by encoder latency at episode start.
         videoStarted_ = true;
-        writeDiagnosticLocked("info", "video_started_at_keyframe", "First video keyframe accepted and encoder timestamps aligned to episode clock");
+        writeDiagnosticLocked("info", "video_started_at_keyframe", "First video keyframe accepted on the capture clock");
     }
-    const int64_t alignedHostNs = hostNs + (videoTimestampCalibrated_ ? videoTimestampOffsetNs_ : 0);
-    if (alignedHostNs < startHostNs_) {
+    const int64_t alignedHostNs = hostNs;
+    // An already in-flight keyframe may precede the start command slightly.
+    // Keep it at t=0 so the rest of the episode remains decodable.
+    if (alignedHostNs < startHostNs_ && videoOffset_ != 0) {
         ++videoTimestampsBeforeStart_;
         if (videoTimestampsBeforeStart_ == 1)
             writeDiagnosticLocked("warning", "video_timestamp_before_episode_start",
@@ -183,6 +188,7 @@ void EpisodeRecorder::appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const
     frames_ << "{\"t_ns\":" << t << ",\"segment\":" << (t / kSegmentNs)
             << ",\"rtp_ts_90khz\":" << rtpTs90k
             << ",\"offset\":" << videoOffset_ << ",\"bytes\":" << size
+            << ",\"width\":" << width << ",\"height\":" << height << ",\"fps\":" << fps
             << ",\"key\":" << (key ? "true" : "false") << "}\n";
     videoOffset_ += size;
     if (!frames_) {
@@ -384,7 +390,7 @@ void EpisodeRecorder::writeManifest(int64_t endHostNs) {
         << "  \"segment_duration_ms\": 3000,\n"
         << "  \"video\": {\"file\": \"video.annexb\", \"width\": " << width_
         << ", \"height\": " << height_ << ", \"fps\": " << fps_ << ", \"codec\": \""
-        << (hevc_ ? "H265" : "H264") << "\", \"format\": \"Annex-B\", \"frames\": \"frames.jsonl\"},\n"
+        << (hevc_ ? "H265" : "H264") << "\", \"format\": \"Annex-B\", \"frames\": \"frames.jsonl\", \"format_may_change\": true},\n"
         << "  \"events\": \"events.jsonl\",\n"
         << "  \"cursor_samples\": \"cursor-samples.jsonl\",\n"
         << "  \"diagnostics\": \"recording-diagnostics.jsonl\"\n}\n";

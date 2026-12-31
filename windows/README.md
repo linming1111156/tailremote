@@ -16,6 +16,12 @@ The host advertises hardware H.265 (HEVC Main Level 5.2) alongside H.264 when a 
 
 Remote session recording has two explicit switches: enable **Allow recording** in the Windows panel, then start and stop each task with the record button in the remote viewer toolbar. Each task writes one episode under `%ProgramData%\TailRemote\Recordings`, with the host-encoded Annex-B video in `video.annexb`, frame offsets and timestamps in `frames.jsonl`, keyboard/mouse events in `events.jsonl`, and an `episode.json` manifest. Timestamps share the host monotonic clock; the JSONL `segment` field groups records into 3-second windows. Turning off **Allow recording** stops any active recordings.
 
+The manifest describes the initial video format. Each `frames.jsonl` entry also records the encoder's `width`, `height` and nominal `fps`, which may change during an episode. Use these fields and the keyframe flag when selecting decoding windows.
+
+Video `t_ns` uses the capture clock mapped to the host steady clock, rather than the time the encoder finishes. The RTP timestamp is still 32 bits and wraps; use `t_ns` for ordering across long recordings.
+
+To check an episode, run `python scripts/check-episode.py <episode-directory> --decode` from the repository root. The optional `--decode` step requires ffmpeg. The command reports index and timestamp errors, input transition warnings and recording diagnostics; it exits nonzero on errors.
+
 `cursor-samples.jsonl` samples the Windows system cursor when a frame is submitted to the encoder. `t_ns` is the actual sample time, and `capture_t_ns` is the frame capture time when available, both relative to episode start. Join samples to `frames.jsonl` by `rtp_ts_90khz`; samples may exist for frames the encoder did not output, and the 32-bit timestamp wraps. `screen_x`/`screen_y` are desktop coordinates. For monitor capture, `x`/`y` are normalized when the cursor is inside the monitor bounds. Window capture does not provide normalized coordinates. A game-drawn cursor is part of the video and is not measured by the system cursor API.
 
 `events.jsonl` still records keyboard and mouse messages received from the viewer, timestamped on the host after input dispatch. It does not measure when a game consumes a key. No global keyboard state is sampled.

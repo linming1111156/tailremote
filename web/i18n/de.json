@@ -64,6 +64,7 @@
   "conn.reverseControl": "{name} steuert dieses Gerät. Beim Wechseln werden die aktiven Sitzungen getrennt.",
   "conn.kept": "Bestehende Verbindung beibehalten.",
   "toolbar.aria": "Desktop-Steuerung",
+  "toolbar.move": "Symbolleiste verschieben (ziehen oder Pfeiltasten)",
   "toolbar.pin": "Leiste anheften",
   "toolbar.pinTitle": "Leiste anheften (immer sichtbar)",
   "toolbar.unpinTitle": "Anheften aufheben (automatisch ausblenden)",

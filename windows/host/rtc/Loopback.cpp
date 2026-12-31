@@ -152,16 +152,40 @@ bool Loopback::start(PacketCallback onPacket) {
                     }
 
                     if (endpoints) {
+                        // Event notifications avoid waking the capture thread every
+                        // few milliseconds while the output device is idle.
+                        struct AudioEvent {
+                            HANDLE handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                            ~AudioEvent() { if (handle) CloseHandle(handle); }
+                        } audioEvent;
                         ComPtr<IMMDevice> speaker;
                         ComPtr<IAudioClient> audio;
                         ComPtr<IAudioCaptureClient> capture;
 
                         if (watcher) watcher->consumeChange();
+                        bool eventDriven = false;
+                        auto initialize = [&]() -> bool {
+                            const DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK |
+                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                            auto activate = [&]() {
+                                return trackAudio(speaker->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                    (void**)audio.GetAddressOf()), "Activate loopback");
+                            };
+                            if (!activate()) return false;
+                            if (audioEvent.handle) {
+                                HRESULT hr = audio->Initialize(AUDCLNT_SHAREMODE_SHARED, flags | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                    200000, 0, &fmt, nullptr);
+                                if (SUCCEEDED(hr)) hr = audio->SetEventHandle(audioEvent.handle);
+                                if (SUCCEEDED(hr)) { eventDriven = true; return true; }
+                                // A failed initialization cannot be reused for the polling fallback.
+                                audio.Reset();
+                                if (!activate()) return false;
+                            }
+                            return trackAudio(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, flags,
+                                200000, 0, &fmt, nullptr), "Initialize system audio");
+                        };
                         if (trackAudio(endpoints->GetDefaultAudioEndpoint(eRender, eConsole, &speaker), "Default speaker") &&
-                            trackAudio(speaker->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)audio.GetAddressOf()), "Activate loopback") &&
-                            trackAudio(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
-                                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                                200000, 0, &fmt, nullptr), "Initialize system audio") &&
+                            initialize() &&
                             trackAudio(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service") &&
                             trackAudio(audio->Start(), "Start system audio")) {
                             signalReady(true);
@@ -176,7 +200,13 @@ bool Loopback::start(PacketCallback onPacket) {
                                 }
                                 UINT32 size = 0;
                                 if (!trackAudio(capture->GetNextPacketSize(&size), "Read audio endpoint")) break;
-                                if (!size) { Sleep(3); continue; }
+                                if (!size) {
+                                    // Timeout also covers devices that do not signal
+                                    // loopback events while silent or being removed.
+                                    if (eventDriven) WaitForSingleObject(audioEvent.handle, 10);
+                                    else Sleep(3);
+                                    continue;
+                                }
                                 BYTE* data = nullptr;
                                 DWORD flags = 0;
                                 UINT64 position = 0, qpc100ns = 0;

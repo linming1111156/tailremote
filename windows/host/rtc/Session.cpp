@@ -332,14 +332,8 @@ bool Session::recordingEpisodeActive() const {
 void Session::recordVideoPacket(const EncodedPacket& packet, int64_t hostTimestampNs, uint32_t rtpTs90k) {
     std::lock_guard lock(recorderMutex_);
     if (!recorder_ || !packet.data || packet.size == 0) return;
-    recorder_->appendVideoPacket(hostTimestampNs, rtpTs90k, packet.data, packet.size, packet.key);
-    int width = 0, height = 0;
-    {
-        std::lock_guard statsLock(stats->mutex);
-        width = stats->width;
-        height = stats->height;
-    }
-    recorder_->setVideoFormat(width, height, stats->captureFps.load(std::memory_order_relaxed));
+    recorder_->appendVideoPacket(hostTimestampNs, rtpTs90k, packet.data, packet.size, packet.key,
+                                 packet.width, packet.height, packet.fps);
 }
 
 void Session::recordCursorSample(uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds) {

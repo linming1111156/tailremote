@@ -64,6 +64,7 @@
   "conn.reverseControl": "{name} contrôle cet appareil. Basculer déconnectera sa session à distance.",
   "conn.kept": "Connexion existante conservée.",
   "toolbar.aria": "Contrôles du bureau",
+  "toolbar.move": "Déplacer la barre (glisser ou utiliser les flèches)",
   "toolbar.pin": "Épingler la barre",
   "toolbar.pinTitle": "Épingler la barre (toujours visible)",
   "toolbar.unpinTitle": "Détacher la barre (masquage auto)",

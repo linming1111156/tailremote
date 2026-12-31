@@ -102,9 +102,18 @@ static inline uint32_t tr_media_audio_rtp_commit(tr_media_audio_rtp_clock_t *clo
     return sent;
 }
 
+/* Keep the full 90 kHz clock internally; truncate only when writing RTP. */
+static inline uint64_t tr_media_video_pts_90k(uint64_t pts_us) {
+    return (pts_us / 100ULL) * 9ULL + (pts_us % 100ULL) * 9ULL / 100ULL;
+}
+
+static inline int64_t tr_media_video_ticks_to_ns(int64_t ticks) {
+    return (ticks / 90000LL) * 1000000000LL + (ticks % 90000LL) * 1000000000LL / 90000LL;
+}
+
 static inline uint64_t tr_media_video_pts_us(uint64_t *last_pts_us, uint64_t pts_us) {
-    uint64_t last_tick = *last_pts_us * 9ULL / 100ULL;
-    if (pts_us * 9ULL / 100ULL <= last_tick) {
+    uint64_t last_tick = tr_media_video_pts_90k(*last_pts_us);
+    if (tr_media_video_pts_90k(pts_us) <= last_tick) {
         pts_us = ((last_tick + 1ULL) * 100ULL + 8ULL) / 9ULL;
     }
     *last_pts_us = pts_us;

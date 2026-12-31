@@ -1,5 +1,6 @@
 #include "Encoder.h"
 #include "hevc/HevcVuiPatcher.h"
+#include "HevcColorMetadata.h"
 #include <codecapi.h>
 #include <d3d11.h>
 #include <mfapi.h>
@@ -412,11 +413,13 @@ bool Encoder::drainOutput(AsyncState& st, bool async, std::string* err, bool* pr
         std::lock_guard lk(st.callbackMutex);
         if (!st.stopping.load(std::memory_order_acquire) && st.packetCallback) {
             EncodedPacket packet{ptr, curLen, outPts, cleanPoint != 0, encodeSeconds};
-            if (packet.key && st.hevc) {
+            if (st.hevc && packet.key) {
                 const auto patched = hevc::patchColour({ptr, curLen}, st.hdr);
-                if (!patched.empty()) {
-                    packet.data = patched.data();
-                    packet.size = patched.size();
+                const auto source = patched.empty() ? std::span<const uint8_t>(ptr, curLen) : std::span<const uint8_t>(patched);
+                const auto updated = color_metadata::withColor(source, st.hdr, st.sdrTransfer);
+                if (!updated.empty()) {
+                    packet.data = updated.data();
+                    packet.size = updated.size();
                 }
                 st.packetCallback(packet);
             } else {

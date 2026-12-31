@@ -23,7 +23,8 @@ public:
     int64_t startHostNs() const { return startHostNs_; }
     void setCodec(bool hevc);
     void setVideoFormat(int width, int height, int fps);
-    void appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const uint8_t* data, size_t size, bool key);
+    void appendVideoPacket(int64_t hostNs, uint32_t rtpTs90k, const uint8_t* data, size_t size, bool key,
+                           int width, int height, int fps);
     void appendCursorSample(uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds);
     void appendInputPacket(const uint8_t* data, size_t size);
 
@@ -42,8 +43,6 @@ private:
     int height_ = 0;
     int fps_ = 0;
     int64_t startHostNs_ = 0;
-    int64_t videoTimestampOffsetNs_ = 0;
-    bool videoTimestampCalibrated_ = false;
     uint64_t videoOffset_ = 0;
     int64_t lastFlushedSegment_ = -1;
     uint32_t lastPointerSeq_ = 0;

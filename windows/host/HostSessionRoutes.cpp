@@ -404,8 +404,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
                   .set("frameWidth", s.width)
                   .set("frameHeight", s.height)
                   .set("targetBitrate", s.targetBitrate)
+                  .set("encodedBitrate", s.encodedBitrate.load(std::memory_order_relaxed))
                   .set("maxBitrate", s.maxBitrate)
                   .set("captureFps", s.captureFps.load())
+                  .set("captureUpdateFps", s.captureUpdateFps.load())
                   .set("hdr", s.hdr)
                   .set("totalEncodeTime", s.seconds)
                   .set("error", s.error);

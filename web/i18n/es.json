@@ -64,6 +64,7 @@
   "conn.reverseControl": "{name} está controlando este dispositivo. Al cambiar se desconectarán las sesiones remotas con este equipo.",
   "conn.kept": "Se mantuvo la conexión actual.",
   "toolbar.aria": "Controles del escritorio",
+  "toolbar.move": "Mover la barra (arrastrar o usar las flechas)",
   "toolbar.pin": "Anclar barra",
   "toolbar.pinTitle": "Anclar barra (siempre visible)",
   "toolbar.unpinTitle": "Desanclar barra (ocultar automáticamente)",

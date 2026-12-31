@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TailRemote 虚拟摇杆预览</title>
+<style>
+  :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+  body {
+    background: #090b10;
+    color: rgba(255,255,255,.82);
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  .stage {
+    position: relative;
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse at 62% 42%, rgba(55,69,92,.32), transparent 48%),
+      radial-gradient(ellipse at 16% 100%, rgba(29,48,82,.17), transparent 45%),
+      linear-gradient(145deg, #10141b, #080a0f 70%);
+  }
+  .stage::before {
+    content: ""; position: absolute; inset: 0;
+    opacity: .55;
+    background-image: linear-gradient(rgba(219,231,255,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(219,231,255,.045) 1px, transparent 1px);
+    background-size: 46px 46px;
+    mask-image: radial-gradient(ellipse at 62% 44%, black, transparent 77%);
+  }
+  #toolbar {
+    position: absolute; z-index: 10; top: max(12px, env(safe-area-inset-top)); left: 50%;
+    transform: translateX(-50%); display: flex; align-items: center; gap: 3px;
+    padding: 5px; white-space: nowrap; max-width: calc(100% - 16px);
+    color: #f4f4f5; background: rgba(18,18,22,.62);
+    -webkit-backdrop-filter: blur(12px) saturate(140%); backdrop-filter: blur(12px) saturate(140%);
+    border: 1px solid rgba(255,255,255,.16); border-radius: 999px;
+    box-shadow: 0 8px 32px rgba(0,0,0,.36), inset 0 1px 0 rgba(255,255,255,.14);
+  }
+  #toolbar button {
+    display: inline-flex; align-items: center; justify-content: center; height: 30px; gap: 6px;
+    border: 0; border-radius: 999px; padding: 0 10px; background: transparent;
+    color: rgba(244,244,245,.9); font: 530 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    transition: background .14s ease, color .14s ease, transform .14s ease;
+  }
+  #toolbar button:hover, #toolbar button:focus-visible { background: rgba(255,255,255,.12); color: #fff; outline: none; }
+  #toolbar button:active { transform: scale(.96); }
+  #toolbar button .icon { width: 15px; height: 15px; flex: none; opacity: .9; }
+  #toolbar button.iconOnly { width: 30px; padding: 0; }
+  #toolbar .divider { width: 1px; height: 16px; margin: 0 2px; background: rgba(255,255,255,.14); }
+  #toolbar #gamepadToggle[aria-pressed="true"] { color: #bfdbfe; background: rgba(59,130,246,.2); box-shadow: inset 0 0 0 1px rgba(96,165,250,.2); }
+  #toolbar #previewRecord { color: #fca5a5; }
+  #toolbar #previewRecord circle:last-child { fill: #fb7185; }
+  .caption { position: absolute; top: max(62px, calc(env(safe-area-inset-top) + 52px)); left: 30px; z-index: 2; pointer-events: none; }
+  .caption strong { display: block; color: rgba(245,248,255,.78); font-size: 13px; font-weight: 560; letter-spacing: .045em; }
+  .caption span { display: block; margin-top: 7px; color: rgba(211,220,239,.42); font-size: 11px; letter-spacing: .01em; }
+  .inputStatus { position: absolute; z-index: 2; left: 30px; bottom: max(28px, env(safe-area-inset-bottom)); color: rgba(232,238,250,.58); font-size: 11px; font-variant-numeric: tabular-nums; pointer-events: none; }
+  .inputStatus strong { color: rgba(255,255,255,.84); font-weight: 550; }
+  .joystick {
+    --size: min(64vw, 72vh, 640px);
+    position: absolute;
+    left: max(7vw, env(safe-area-inset-left));
+    bottom: max(8vh, env(safe-area-inset-bottom));
+    width: var(--size); height: var(--size);
+    border-radius: 50%;
+    touch-action: none;
+    isolation: isolate;
+    cursor: grab;
+    background:
+      radial-gradient(ellipse at 30% 16%, rgba(255,255,255,.18), rgba(225,234,251,.07) 30%, transparent 58%),
+      radial-gradient(circle at 50% 52%, rgba(89,108,145,.12), rgba(30,36,49,.25) 76%, rgba(218,228,248,.16));
+    border: 1px solid rgba(248,250,255,.48);
+    box-shadow:
+      0 0 0 1px rgba(77,143,255,.62),
+      0 0 0 4px rgba(63,132,255,.13),
+      0 0 20px 4px rgba(44,117,255,.22),
+      inset 0 1px 0 rgba(255,255,255,.2),
+      inset 0 -12px 24px rgba(4,7,12,.14),
+      0 12px 34px rgba(0,0,0,.34);
+    backdrop-filter: blur(5px) saturate(1.2);
+    -webkit-backdrop-filter: blur(5px) saturate(1.2);
+    transition: filter .16s ease, box-shadow .16s ease;
+  }
+  .joystick::before {
+    content: ""; position: absolute; inset: 8px; border-radius: inherit;
+    border: 1px solid rgba(255,255,255,.24);
+    box-shadow: inset 0 1px 3px rgba(255,255,255,.22), inset 0 -1px 3px rgba(5,8,14,.1);
+    pointer-events: none;
+  }
+  .joystick::after {
+    content: ""; position: absolute; inset: 5%; border-radius: inherit;
+    background: radial-gradient(circle at 50% 46%, transparent 48%, rgba(255,255,255,.035) 82%, rgba(72,98,157,.05));
+    pointer-events: none;
+  }
+  .joystick.active { cursor: grabbing; filter: brightness(1.035); }
+  .joystick.editing { outline: 1px dashed rgba(191,219,254,.7); outline-offset: 9px; cursor: move; }
+  .joystickResize {
+    position: absolute; z-index: 5; right: -8px; bottom: -8px; display: grid; place-items: center;
+    width: 27px; height: 27px; padding: 0; border-radius: 50%; opacity: 0; pointer-events: none;
+    color: rgba(255,255,255,.94); background: rgba(24,25,30,.9); border: 1px solid rgba(255,255,255,.52);
+    box-shadow: 0 4px 12px rgba(0,0,0,.36); transform: scale(.78); cursor: nwse-resize; touch-action: none;
+    transition: opacity .12s ease, transform .12s ease, background .12s ease;
+  }
+  .joystickResize svg { display: block; width: 14px; height: 14px; }
+  .joystick.editing .joystickResize { opacity: 1; pointer-events: auto; transform: scale(1); }
+  .joystickResize:hover { background: rgba(59,130,246,.86); }
+  .arrow {
+    position: absolute; z-index: 1;
+    width: 10%; height: 10%;
+    fill: rgba(255,255,255,.91);
+    filter: drop-shadow(0 1px 2px rgba(45,57,88,.38)) drop-shadow(0 0 3px rgba(255,255,255,.34));
+    opacity: .96; pointer-events: none;
+  }
+  .arrow.up { top: 12%; left: 50%; transform: translateX(-50%); }
+  .arrow.down { bottom: 12%; left: 50%; transform: translateX(-50%) rotate(180deg); }
+  .arrow.left { left: 12%; top: 50%; transform: translateY(-50%) rotate(-90deg); }
+  .arrow.right { right: 12%; top: 50%; transform: translateY(-50%) rotate(90deg); }
+  .knob {
+    position: absolute; z-index: 2;
+    width: 45%; height: 45%; left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background:
+      radial-gradient(ellipse at 31% 20%, rgba(255,255,255,.2), rgba(238,243,255,.08) 40%, transparent 66%),
+      linear-gradient(145deg, rgba(215,226,249,.2), rgba(50,60,83,.16));
+    border: 1px solid rgba(255,255,255,.58);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.28),
+      inset 0 -5px 12px rgba(5,8,14,.12),
+      0 5px 16px rgba(0,0,0,.2),
+      0 0 0 1px rgba(255,255,255,.12);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    transition: left .12s cubic-bezier(.2,.8,.2,1), top .12s cubic-bezier(.2,.8,.2,1), box-shadow .15s ease;
+    pointer-events: none;
+  }
+  .active .knob { transition: none; box-shadow: inset 0 1px 2px rgba(255,255,255,.3), 0 7px 18px rgba(0,0,0,.22), 0 0 10px rgba(100,160,255,.16); }
+  #actionArea { position: absolute; z-index: 3; inset: 0; pointer-events: none; }
+  .touchKey {
+    position: absolute; display: grid; place-items: center; min-width: 58px; min-height: 58px;
+    padding: 0 13px; border-radius: 50%; pointer-events: auto; touch-action: none;
+    color: rgba(255,255,255,.94); font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    letter-spacing: .035em; background: rgba(18,18,22,.4);
+    -webkit-backdrop-filter: blur(8px) saturate(140%); backdrop-filter: blur(8px) saturate(140%);
+    border: 1px solid rgba(255,255,255,.3);
+    box-shadow: 0 8px 24px rgba(0,0,0,.24), inset 0 1px 0 rgba(255,255,255,.18);
+    user-select: none; -webkit-user-select: none;
+    cursor: pointer;
+  }
+  .touchKey.down { background: rgba(59,130,246,.38); border-color: rgba(191,219,254,.68); box-shadow: 0 0 18px rgba(59,130,246,.25), inset 0 1px 0 rgba(255,255,255,.28); }
+  .touchKey.editing { outline: 1px dashed rgba(191,219,254,.72); outline-offset: 3px; cursor: move; }
+  .deleteKey {
+    position: absolute; z-index: 4; top: -7px; right: -7px; display: grid; place-items: center;
+    width: 21px; height: 21px; padding: 0; border-radius: 50%; opacity: 0; pointer-events: none;
+    color: rgba(255,255,255,.94); background: rgba(24,25,30,.9); border: 1px solid rgba(255,255,255,.48);
+    box-shadow: 0 3px 9px rgba(0,0,0,.35); transform: scale(.78);
+    transition: opacity .12s ease, transform .12s ease, background .12s ease;
+  }
+  .deleteKey svg { display: block; width: 11px; height: 11px; }
+  .touchKey.editing .deleteKey { opacity: 1; pointer-events: auto; transform: scale(1); }
+  .deleteKey:hover { background: rgba(190,48,65,.92); }
+  .resizeKey {
+    position: absolute; z-index: 4; right: -7px; bottom: -7px; display: grid; place-items: center;
+    width: 20px; height: 20px; padding: 0; border-radius: 50%; opacity: 0; pointer-events: none;
+    color: rgba(255,255,255,.92); background: rgba(24,25,30,.88); border: 1px solid rgba(255,255,255,.42);
+    box-shadow: 0 3px 9px rgba(0,0,0,.3); transform: scale(.78); cursor: nwse-resize;
+    touch-action: none; transition: opacity .12s ease, transform .12s ease, background .12s ease;
+  }
+  .resizeKey svg { display: block; width: 11px; height: 11px; }
+  .touchKey.editing .resizeKey { opacity: 1; pointer-events: auto; transform: scale(1); }
+  .resizeKey:hover { background: rgba(59,130,246,.8); }
+  .hiddenControls .joystick, .hiddenControls #actionArea { display: none; }
+  #layoutPanel {
+    position: absolute; z-index: 9; top: max(56px, calc(env(safe-area-inset-top) + 48px)); right: max(12px, env(safe-area-inset-right));
+    width: 246px; padding: 14px; border-radius: 15px; color: #f4f4f5;
+    background: rgba(18,18,22,.78); border: 1px solid rgba(255,255,255,.16);
+    -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%);
+    box-shadow: 0 14px 38px rgba(0,0,0,.38); max-height: calc(100dvh - 72px); overflow-y: auto;
+  }
+  #layoutPanel[hidden] { display: none; }
+  #layoutPanel h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+  #layoutPanel p { margin: 0 0 11px; color: rgba(244,244,245,.55); font-size: 11px; line-height: 1.45; }
+  #layoutPanel label { display: block; margin: 0 0 5px; color: rgba(244,244,245,.72); font-size: 11px; }
+  #layoutPanel input { width: 100%; height: 32px; padding: 0 9px; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; outline: none; color: #f4f4f5; background: rgba(255,255,255,.07); font: inherit; font-size: 12px; }
+  #layoutPanel input:focus { border-color: rgba(96,165,250,.65); }
+  #layoutPanel .directionHeading { margin: 12px 0 7px; color: rgba(244,244,245,.84); font-size: 11px; font-weight: 600; }
+  #layoutPanel .directionGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  #layoutPanel .directionField { display: block; margin: 0; }
+  #layoutPanel .directionField span { display: block; margin: 0 0 4px; color: rgba(244,244,245,.55); font-size: 10px; }
+  #layoutPanel .directionField input { height: 29px; text-transform: uppercase; }
+  #layoutPanel .layoutActions { display: flex; gap: 7px; margin-top: 10px; }
+  #layoutPanel .layoutActions button { height: 30px; flex: 1; border: 1px solid rgba(255,255,255,.13); border-radius: 8px; color: #f4f4f5; background: rgba(255,255,255,.08); font: 550 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  #layoutPanel .layoutActions button.primary { background: rgba(59,130,246,.27); border-color: rgba(96,165,250,.36); }
+  .hint { position: absolute; right: 30px; bottom: max(28px, env(safe-area-inset-bottom)); color: rgba(211,220,239,.38); font-size: 11px; letter-spacing: .01em; pointer-events: none; }
+  @media (max-width: 600px) {
+    .joystick { --size: min(78vw, 42vh, 360px); }
+    .caption { left: 18px; top: max(58px, calc(env(safe-area-inset-top) + 52px)); }
+    .inputStatus { left: 18px; bottom: max(18px, env(safe-area-inset-bottom)); }
+    .hint { right: 18px; bottom: max(18px, env(safe-area-inset-bottom)); }
+    #toolbar { gap: 1px; padding: 4px; }
+    #toolbar button { height: 29px; padding: 0 7px; font-size: 11px; }
+    #toolbar button.iconOnly { width: 29px; }
+    #toolbar .optionalLabel { display: none; }
+    .touchKey { min-width: 52px; min-height: 52px; }
+  }
+</style>
+</head>
+<body>
+  <main class="stage">
+    <nav id="toolbar" aria-label="桌面控制栏">
+      <button class="iconOnly" id="pinPreview" aria-label="固定工具栏" title="固定工具栏">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 2.75h5l-.75 4 1.75 2H4.5l1.75-2-.75-4Z"/><path d="M8 8.75v4.5"/></svg>
+      </button>
+      <button id="previewDisplay" title="显示器与分辨率">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.75h5M8 11v2.75"/></svg>
+        <span class="optionalLabel">DISPLAY1</span>
+      </button>
+      <span class="divider"></span>
+      <button id="previewQuality" title="画面与连接">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h7m2.5 0h1.5M2.5 11.5h1.5m2.5 0h7"/><circle cx="10.75" cy="4.5" r="1.5"/><circle cx="5.25" cy="11.5" r="1.5"/></svg>
+        <span class="optionalLabel">拉满</span>
+      </button>
+      <button class="iconOnly" id="previewSound" aria-label="声音" title="声音">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.25 4.75 6H2.5v4h2.25L8 12.75V3.25Z"/><path d="M10.75 5.75a3.2 3.2 0 0 1 0 4.5M12.75 4a5.7 5.7 0 0 1 0 8"/></svg>
+      </button>
+      <button class="iconOnly" id="previewRecord" aria-label="录制" title="录制">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.1" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="3.2" fill="currentColor"/></svg>
+      </button>
+      <span class="divider"></span>
+      <button id="gamepadToggle" aria-pressed="true" title="开启或关闭屏幕手柄">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.1 5h5.8c1.35 0 2.1.85 2.45 2.1l.75 2.7c.35 1.25-.4 2.2-1.35 2.2-.65 0-1.1-.35-1.65-1.05l-.7-.9H5.6l-.7.9c-.55.7-1 1.05-1.65 1.05-.95 0-1.7-.95-1.35-2.2l.75-2.7C3 5.85 3.75 5 5.1 5Z"/><path d="M5 7v3M3.5 8.5h3M10.8 8h.01M12.2 9.5h.01"/></svg>
+        <span class="optionalLabel">手柄</span>
+      </button>
+      <button class="iconOnly" id="layoutToggle" aria-label="编辑手柄布局" title="编辑手柄布局" aria-expanded="false">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.25h11M4.5 8h7M6.5 11.75h3"/><circle cx="5" cy="4.25" r="1.1" fill="currentColor"/><circle cx="10.5" cy="8" r="1.1" fill="currentColor"/></svg>
+      </button>
+    </nav>
+    <div class="caption"><strong>虚拟摇杆 · 样式预览</strong><span>按住中心并拖动，松开后回中</span></div>
+    <div class="joystick" id="joystick" role="img" aria-label="可拖动的虚拟摇杆">
+      <svg class="arrow up" viewBox="0 0 64 48" aria-hidden="true"><path d="M32 7.5c1.3 0 2.5.6 3.4 1.7l19.8 24.4c2.3 2.9.3 7.2-3.4 7.2H12.2c-3.7 0-5.7-4.3-3.4-7.2L28.6 9.2c.9-1.1 2.1-1.7 3.4-1.7Z" /></svg>
+      <svg class="arrow right" viewBox="0 0 64 48" aria-hidden="true"><path d="M32 7.5c1.3 0 2.5.6 3.4 1.7l19.8 24.4c2.3 2.9.3 7.2-3.4 7.2H12.2c-3.7 0-5.7-4.3-3.4-7.2L28.6 9.2c.9-1.1 2.1-1.7 3.4-1.7Z" /></svg>
+      <svg class="arrow down" viewBox="0 0 64 48" aria-hidden="true"><path d="M32 7.5c1.3 0 2.5.6 3.4 1.7l19.8 24.4c2.3 2.9.3 7.2-3.4 7.2H12.2c-3.7 0-5.7-4.3-3.4-7.2L28.6 9.2c.9-1.1 2.1-1.7 3.4-1.7Z" /></svg>
+      <svg class="arrow left" viewBox="0 0 64 48" aria-hidden="true"><path d="M32 7.5c1.3 0 2.5.6 3.4 1.7l19.8 24.4c2.3 2.9.3 7.2-3.4 7.2H12.2c-3.7 0-5.7-4.3-3.4-7.2L28.6 9.2c.9-1.1 2.1-1.7 3.4-1.7Z" /></svg>
+      <div class="knob" id="knob"></div>
+      <div class="joystickResize" id="joystickResize" aria-label="调整摇杆大小" title="拖动调整摇杆大小">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12 12 5M8 12h4V8M4 9v3h3"/></svg>
+      </div>
+    </div>
+    <div id="actionArea" aria-label="自定义按键区域">
+      <div class="touchKey" role="button" tabindex="0" data-code="Space" style="left:78%;top:63%;width:78px;border-radius:999px">SPACE</div>
+      <div class="touchKey" role="button" tabindex="0" data-code="KeyE" style="left:87%;top:50%">E</div>
+      <div class="touchKey" role="button" tabindex="0" data-code="ShiftLeft" style="left:75%;top:47%;min-width:68px;border-radius:999px">SHIFT</div>
+    </div>
+    <aside id="layoutPanel" hidden>
+      <h2>手柄布局</h2>
+      <p>拖动摇杆或按键调整位置；拖右下角手柄可缩放。添加的按键会以按住 / 松开方式模拟输入。</p>
+      <div class="directionHeading">摇杆方向映射</div>
+      <div class="directionGrid">
+        <label class="directionField"><span>上</span><input id="bindUp" value="W" autocomplete="off" aria-label="摇杆上方向按键"></label>
+        <label class="directionField"><span>下</span><input id="bindDown" value="S" autocomplete="off" aria-label="摇杆下方向按键"></label>
+        <label class="directionField"><span>左</span><input id="bindLeft" value="A" autocomplete="off" aria-label="摇杆左方向按键"></label>
+        <label class="directionField"><span>右</span><input id="bindRight" value="D" autocomplete="off" aria-label="摇杆右方向按键"></label>
+      </div>
+      <div class="layoutActions"><button type="button" id="applyBindingsButton" class="primary">应用方向键</button></div>
+      <label for="newKeyInput">添加按键（字母、数字或 Space）</label>
+      <input id="newKeyInput" autocomplete="off" spellcheck="false" placeholder="例如：F 或 Space">
+      <div class="layoutActions"><button type="button" id="addKeyButton" class="primary">添加按键</button><button type="button" id="doneLayoutButton">完成</button></div>
+    </aside>
+    <div class="inputStatus">模拟按键：<strong id="activeKeys">—</strong></div>
+    <div class="hint">独立预览 · 尚未连接远程按键</div>
+  </main>
+<script>
+  const stage = document.querySelector('.stage');
+  const base = document.querySelector('#joystick');
+  const knob = document.querySelector('#knob');
+  const actionArea = document.querySelector('#actionArea');
+  const gamepadToggle = document.querySelector('#gamepadToggle');
+  const layoutToggle = document.querySelector('#layoutToggle');
+  const layoutPanel = document.querySelector('#layoutPanel');
+  const heldBySource = new Map();
+  const pointers = new Map();
+  const stickBindings = { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD' };
+  let enabled = true;
+  let editMode = false;
+
+  const displayCode = (code) => ({
+    Space: 'SPACE', ShiftLeft: 'SHIFT', ShiftRight: 'SHIFT', ControlLeft: 'CTRL', ControlRight: 'CTRL',
+    AltLeft: 'ALT', AltRight: 'ALT', Enter: 'ENTER', Escape: 'ESC', ArrowUp: '↑', ArrowDown: '↓',
+    ArrowLeft: '←', ArrowRight: '→', Tab: 'TAB', Backspace: 'BACKSPACE',
+  }[code] || code.replace(/^Key/, '').replace(/^Digit/, ''));
+  function refreshKeys() {
+    const active = new Set();
+    for (const codes of heldBySource.values()) for (const code of codes) active.add(code);
+    document.querySelector('#activeKeys').textContent = active.size ? [...active].map(displayCode).join(' + ') : '—';
+  }
+  function setSource(source, codes) {
+    if (codes?.length) heldBySource.set(source, new Set(codes));
+    else heldBySource.delete(source);
+    refreshKeys();
+  }
+  function releaseEverything() {
+    for (const button of document.querySelectorAll('.touchKey.down')) button.classList.remove('down');
+    heldBySource.clear();
+    refreshKeys();
+  }
+  function setEnabled(next) {
+    enabled = Boolean(next);
+    gamepadToggle.setAttribute('aria-pressed', String(enabled));
+    stage.classList.toggle('hiddenControls', !enabled);
+    if (!enabled) releaseEverything();
+  }
+  function updateStick(e) {
+    const r = base.getBoundingClientRect();
+    const dx = e.clientX - (r.left + r.width / 2);
+    const dy = e.clientY - (r.top + r.height / 2);
+    const limit = r.width * .275;
+    const length = Math.hypot(dx, dy) || 1;
+    const scale = Math.min(1, limit / length);
+    const x = dx * scale;
+    const y = dy * scale;
+    knob.style.left = `${50 + x / r.width * 100}%`;
+    knob.style.top = `${50 + y / r.height * 100}%`;
+    const threshold = limit * .22;
+    const codes = [];
+    if (x < -threshold) codes.push(stickBindings.left);
+    if (x > threshold) codes.push(stickBindings.right);
+    if (y < -threshold) codes.push(stickBindings.up);
+    if (y > threshold) codes.push(stickBindings.down);
+    setSource('joystick', codes);
+  }
+  function enableStickEditPosition() {
+    const sr = stage.getBoundingClientRect();
+    const r = base.getBoundingClientRect();
+    base.style.left = `${r.left - sr.left}px`;
+    base.style.top = `${r.top - sr.top}px`;
+    base.style.bottom = 'auto';
+  }
+  function startPointer(e, mode, element) {
+    element.setPointerCapture(e.pointerId);
+    const state = { mode, element, startX: e.clientX, startY: e.clientY };
+    if (mode === 'move-stick') {
+      enableStickEditPosition();
+      const r = base.getBoundingClientRect();
+      state.offsetX = e.clientX - r.left;
+      state.offsetY = e.clientY - r.top;
+    } else if (mode === 'move-button') {
+      const area = actionArea.getBoundingClientRect();
+      const r = element.getBoundingClientRect();
+      element.style.left = `${(r.left - area.left) / area.width * 100}%`;
+      element.style.top = `${(r.top - area.top) / area.height * 100}%`;
+      state.offsetX = e.clientX - r.left;
+      state.offsetY = e.clientY - r.top;
+    }
+    pointers.set(e.pointerId, state);
+  }
+  base.addEventListener('pointerdown', (e) => {
+    if (!enabled) return;
+    if (e.target.closest('#joystickResize')) return;
+    e.preventDefault();
+    if (editMode) {
+      startPointer(e, 'move-stick', base);
+      return;
+    }
+    startPointer(e, 'stick', base);
+    base.classList.add('active');
+    updateStick(e);
+  });
+  const joystickResize = document.querySelector('#joystickResize');
+  joystickResize.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!editMode || !enabled) return;
+    enableStickEditPosition();
+    const rect = base.getBoundingClientRect();
+    joystickResize.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { mode: 'resize-stick', element: base, startX: e.clientX, startY: e.clientY, width: rect.width, height: rect.height });
+  });
+  function attachTouchKey(button) {
+    if (!button.querySelector('.deleteKey')) {
+      const remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'deleteKey'; remove.setAttribute('aria-label', '删除此按键'); remove.title = '删除此按键';
+      remove.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
+      remove.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
+      remove.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        setSource(button, []);
+        button.remove();
+      });
+      button.append(remove);
+    }
+    if (!button.querySelector('.resizeKey')) {
+      const resize = document.createElement('button');
+      resize.type = 'button'; resize.className = 'resizeKey'; resize.setAttribute('aria-label', '调整按键大小'); resize.title = '拖动调整大小';
+      resize.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12 12 5M8 12h4V8"/><path d="M4 9v3h3"/></svg>';
+      resize.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (!editMode) return;
+        const rect = button.getBoundingClientRect();
+        button.style.width = `${rect.width}px`; button.style.height = `${rect.height}px`;
+        button.style.minWidth = '48px'; button.style.minHeight = '48px';
+        resize.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { mode: 'resize-button', element: button, startX: e.clientX, startY: e.clientY, width: rect.width, height: rect.height });
+      });
+      resize.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+      button.append(resize);
+    }
+    button.addEventListener('pointerdown', (e) => {
+      if (!enabled) return;
+      if (e.target.closest('.deleteKey, .resizeKey')) return;
+      e.preventDefault();
+      if (editMode) startPointer(e, 'move-button', button);
+      else {
+        startPointer(e, 'key', button);
+        button.classList.add('down');
+        setSource(button, [button.dataset.code]);
+      }
+    });
+  }
+  document.querySelectorAll('.touchKey').forEach(attachTouchKey);
+  window.addEventListener('pointermove', (e) => {
+    const state = pointers.get(e.pointerId);
+    if (!state) return;
+    e.preventDefault();
+    if (state.mode === 'stick') updateStick(e);
+    if (state.mode === 'move-stick') {
+      const sr = stage.getBoundingClientRect();
+      const r = base.getBoundingClientRect();
+      const left = Math.max(0, Math.min(sr.width - r.width, e.clientX - sr.left - state.offsetX));
+      const top = Math.max(0, Math.min(sr.height - r.height, e.clientY - sr.top - state.offsetY));
+      base.style.left = `${left}px`; base.style.top = `${top}px`;
+    }
+    if (state.mode === 'move-button') {
+      const area = actionArea.getBoundingClientRect();
+      const r = state.element.getBoundingClientRect();
+      const left = Math.max(0, Math.min(area.width - r.width, e.clientX - area.left - state.offsetX));
+      const top = Math.max(0, Math.min(area.height - r.height, e.clientY - area.top - state.offsetY));
+      state.element.style.left = `${left / area.width * 100}%`;
+      state.element.style.top = `${top / area.height * 100}%`;
+    }
+    if (state.mode === 'resize-button') {
+      const width = Math.max(48, Math.min(190, state.width + e.clientX - state.startX));
+      const height = Math.max(48, Math.min(190, state.height + e.clientY - state.startY));
+      state.element.style.width = `${width}px`;
+      state.element.style.height = `${height}px`;
+    }
+    if (state.mode === 'resize-stick') {
+      const sr = stage.getBoundingClientRect();
+      const r = base.getBoundingClientRect();
+      const maxSize = Math.max(160, Math.min(sr.width - (r.left - sr.left), sr.height - (r.top - sr.top)));
+      const size = Math.max(160, Math.min(maxSize, state.width + e.clientX - state.startX, state.height + e.clientY - state.startY));
+      base.style.width = `${size}px`;
+      base.style.height = `${size}px`;
+    }
+  }, { passive: false });
+  function finishPointer(e) {
+    const state = pointers.get(e.pointerId);
+    if (!state) return;
+    pointers.delete(e.pointerId);
+    if (state.mode === 'stick') {
+      base.classList.remove('active');
+      knob.style.left = '50%'; knob.style.top = '50%';
+      setSource('joystick', []);
+    }
+    if (state.mode === 'key') {
+      state.element.classList.remove('down');
+      setSource(state.element, []);
+    }
+  }
+  window.addEventListener('pointerup', finishPointer);
+  window.addEventListener('pointercancel', finishPointer);
+  window.addEventListener('blur', () => { pointers.clear(); releaseEverything(); base.classList.remove('active'); knob.style.left = '50%'; knob.style.top = '50%'; });
+
+  function setEditMode(next) {
+    editMode = Boolean(next);
+    layoutPanel.hidden = !editMode;
+    layoutToggle.setAttribute('aria-expanded', String(editMode));
+    base.classList.toggle('editing', editMode);
+    document.querySelectorAll('.touchKey').forEach((button) => button.classList.toggle('editing', editMode));
+    if (!editMode) releaseEverything();
+  }
+  gamepadToggle.addEventListener('click', () => setEnabled(!enabled));
+  layoutToggle.addEventListener('click', () => {
+    if (!enabled) setEnabled(true);
+    setEditMode(!editMode);
+  });
+  document.querySelector('#doneLayoutButton').addEventListener('click', () => setEditMode(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && editMode) setEditMode(false); });
+
+  function parseKey(value) {
+    const key = value.trim();
+    if (!key) return null;
+    const upper = key.toUpperCase();
+    if (upper === 'SPACE' || key === ' ') return { code: 'Space', label: 'SPACE' };
+    if (upper === 'SHIFT') return { code: 'ShiftLeft', label: 'SHIFT' };
+    if (upper === 'CTRL' || upper === 'CONTROL') return { code: 'ControlLeft', label: 'CTRL' };
+    if (upper === 'ALT') return { code: 'AltLeft', label: 'ALT' };
+    if (upper === 'ENTER' || upper === 'RETURN') return { code: 'Enter', label: 'ENTER' };
+    if (upper === 'TAB') return { code: 'Tab', label: 'TAB' };
+    if (upper === 'UP' || upper === 'ARROWUP') return { code: 'ArrowUp', label: '↑' };
+    if (upper === 'DOWN' || upper === 'ARROWDOWN') return { code: 'ArrowDown', label: '↓' };
+    if (upper === 'LEFT' || upper === 'ARROWLEFT') return { code: 'ArrowLeft', label: '←' };
+    if (upper === 'RIGHT' || upper === 'ARROWRIGHT') return { code: 'ArrowRight', label: '→' };
+    if (upper === 'ESC' || upper === 'ESCAPE') return { code: 'Escape', label: 'ESC' };
+    if (/^[A-Z]$/.test(upper)) return { code: `Key${upper}`, label: upper };
+    if (/^[0-9]$/.test(key)) return { code: `Digit${key}`, label: key };
+    if (/^F([1-9]|1[0-2])$/i.test(key)) return { code: key.toUpperCase(), label: key.toUpperCase() };
+    return null;
+  }
+  document.querySelector('#addKeyButton').addEventListener('click', () => {
+    const input = document.querySelector('#newKeyInput');
+    const parsed = parseKey(input.value);
+    if (!parsed) { input.focus(); input.setCustomValidity('请输入一个字母、数字、F1–F12、Space、Shift、Ctrl 或 Alt'); input.reportValidity(); return; }
+    input.setCustomValidity('');
+    const button = document.createElement('div');
+    button.setAttribute('role', 'button'); button.tabIndex = 0; button.className = 'touchKey editing'; button.dataset.code = parsed.code; button.textContent = parsed.label;
+    const count = document.querySelectorAll('.touchKey').length;
+    button.style.left = `${72 + (count % 3) * 7}%`;
+    button.style.top = `${34 + Math.floor(count / 3) * 11}%`;
+    actionArea.append(button); attachTouchKey(button); input.value = '';
+  });
+  document.querySelector('#newKeyInput').addEventListener('input', (e) => e.currentTarget.setCustomValidity(''));
+  document.querySelector('#applyBindingsButton').addEventListener('click', () => {
+    const fields = [['up', '#bindUp'], ['down', '#bindDown'], ['left', '#bindLeft'], ['right', '#bindRight']];
+    const next = {};
+    for (const [direction, selector] of fields) {
+      const field = document.querySelector(selector);
+      const parsed = parseKey(field.value);
+      if (!parsed) { field.setCustomValidity('请输入一个字母、数字、F1–F12、Space、Shift、Ctrl 或 Alt'); field.reportValidity(); field.focus(); return; }
+      field.setCustomValidity(''); next[direction] = parsed.code; field.value = parsed.label;
+    }
+    Object.assign(stickBindings, next);
+  });
+  for (const selector of ['#bindUp', '#bindDown', '#bindLeft', '#bindRight']) {
+    document.querySelector(selector).addEventListener('input', (e) => e.currentTarget.setCustomValidity(''));
+  }
+</script>
+</body>
+</html>

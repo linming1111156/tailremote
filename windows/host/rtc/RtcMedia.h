@@ -21,6 +21,9 @@ struct StreamStats {
     std::string errorCode;
     int frames = 0, targetBitrate = 0;
     std::atomic_int captureFps{60};
+    std::atomic<double> captureUpdateFps{0.0};
+    std::atomic_uint64_t encodedBytes{0};
+    std::atomic<double> encodedBitrate{0.0};
     std::atomic_uint64_t maxSize{0};
     std::atomic_bool showCursor{false};
     std::atomic_bool forceKeyFrame{false};

@@ -64,6 +64,7 @@
   "conn.reverseControl": "{name} 正在控制此裝置。切換後將中斷對方與本機的遠端桌面連線。",
   "conn.kept": "已保留現有連線。",
   "toolbar.aria": "桌面控制列",
+  "toolbar.move": "移動工具列（拖曳或使用方向鍵）",
   "toolbar.pin": "釘選工具列",
   "toolbar.pinTitle": "釘選工具列（保持顯示）",
   "toolbar.unpinTitle": "取消釘選（自動隱藏）",

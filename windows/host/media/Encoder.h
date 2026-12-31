@@ -33,6 +33,9 @@ struct EncodedPacket {
     int64_t pts = 0;
     bool key = false;
     double encodeSeconds = 0.0;
+    int width = 0;
+    int height = 0;
+    int fps = 0;
 };
 
 class Encoder {
@@ -78,6 +81,7 @@ private:
         bool hevc = false;
         bool hdr = false;
         bool providesSamples = false;
+        unsigned sdrTransfer = 1;
 
         std::mutex mftMutex;
         std::mutex stateMutex;

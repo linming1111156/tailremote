@@ -411,7 +411,7 @@ body.view-mode {
   top: max(12px, env(safe-area-inset-top));
   left: 50%;
   transform-origin: center top;
-  transform: translateX(-50%) translateY(0) scaleX(1) scaleY(1);
+  transform: translateX(calc(-50% + var(--bar-x, 0px))) translateY(0) scaleX(1) scaleY(1);
   display: flex;
   align-items: center;
   gap: 3px;
@@ -436,7 +436,7 @@ body.view-mode {
 }
 #toolbar.collapsed {
   opacity: 0;
-  transform: translateX(-50%) translateY(-6px) scaleX(0.16) scaleY(0.18);
+  transform: translateX(calc(-50% + var(--bar-x, 0px))) translateY(-6px) scaleX(0.16) scaleY(0.18);
   pointer-events: none;
   transition:
     opacity 0.18s ease 0.1s,
@@ -460,6 +460,16 @@ body.view-mode {
   padding: 0 11px;
   border-radius: 999px;
 }
+#toolbar #toolbarDragHandle {
+  width: 20px;
+  padding: 0;
+  justify-content: center;
+  color: rgba(244, 244, 245, .55);
+  cursor: grab;
+  touch-action: none;
+}
+#toolbarDragHandle:active, #viewer.bar-dragging #toolbarDragHandle { cursor: grabbing; }
+#revealBar { touch-action: none; }
 #toolbar [hidden] {
   display: none;
 }
@@ -1553,7 +1563,7 @@ body.view-mode {
   top: max(5px, env(safe-area-inset-top));
   left: 50%;
   transform-origin: center top;
-  transform: translateX(-50%) translateY(6px) scaleX(2.4) scaleY(1.8);
+  transform: translateX(calc(-50% + var(--bar-x, 0px))) translateY(6px) scaleX(2.4) scaleY(1.8);
   width: 56px;
   height: 12px;
   padding: 0;
@@ -1622,7 +1632,7 @@ body.view-mode {
 }
 #revealBar.visible {
   opacity: 0.36;
-  transform: translateX(-50%) translateY(0) scaleX(1) scaleY(1);
+  transform: translateX(calc(-50% + var(--bar-x, 0px))) translateY(0) scaleX(1) scaleY(1);
   pointer-events: auto;
   transition:
     opacity 0.16s ease 0.1s,
@@ -1640,7 +1650,7 @@ body.view-mode {
   #revealBar.visible:focus-visible {
     --reveal-fill: #ffffff;
     opacity: 1;
-    transform: translateX(-50%) translateY(1px) scale(1.12);
+    transform: translateX(calc(-50% + var(--bar-x, 0px))) translateY(1px) scale(1.12);
     background-color: rgba(16, 16, 20, 0.88);
     border-color: rgba(255, 255, 255, 0.58);
     box-shadow:
@@ -1660,7 +1670,7 @@ body.view-mode {
   }
 }
 #revealBar.visible:active {
-  transform: translateX(-50%) translateY(1px) scale(1.04);
+  transform: translateX(calc(-50% + var(--bar-x, 0px))) translateY(1px) scale(1.04);
 }
 #softKeyboard {
   position: fixed;
@@ -1682,9 +1692,7 @@ dialog {
   z-index: 3;
   top: calc(max(12px, env(safe-area-inset-top)) + 52px);
   left: 50%;
-  --panel-limit: max(0px, 50vw - 50% - 12px);
-  translate: clamp(calc(-1 * var(--panel-limit)), var(--bar-x, 0px), var(--panel-limit));
-  transform: translateX(-50%);
+  transform: translateX(calc(-50% + var(--panel-x, 0px)));
   margin: 0;
   color: var(--ink);
   color-scheme: dark;
@@ -1707,7 +1715,7 @@ dialog[open] {
 @keyframes popoverIn {
   from {
     opacity: 0;
-    transform: translateX(-50%) translateY(-6px) scale(0.98);
+    transform: translateX(calc(-50% + var(--panel-x, 0px))) translateY(-6px) scale(0.98);
   }
 }
 @keyframes fadeIn {

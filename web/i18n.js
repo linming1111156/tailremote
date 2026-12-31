@@ -84,6 +84,7 @@ const EN_DICT = {
   "conn.kept": "Existing connection kept.",
   "toolbar.aria": "Desktop controls",
   "toolbar.pin": "Pin toolbar",
+  "toolbar.move": "Move toolbar (drag or use arrow keys)",
   "toolbar.pinTitle": "Pin toolbar (keep visible)",
   "toolbar.unpinTitle": "Unpin toolbar (auto-hide)",
   "toolbar.display": "Display",

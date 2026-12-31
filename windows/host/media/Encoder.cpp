@@ -176,6 +176,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     vbrRateControl_ = false;
     const bool hevc = backend.starts_with("hevc_");
     hdr_ = hdr && hevc && !software_;
+    st_->hevc = hevc;
+    st_->hdr = hdr_;
     if (!encodeDevice) encodeDevice = device;
     encodeDevice_ = encodeDevice;
     if (encodeDevice_) encodeDevice_->GetImmediateContext(&context_);
@@ -435,6 +437,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         }
     }
     if (!requireHr(inHr, "SetInputType", err)) return false;
+    st_->sdrTransfer = sdrTransfer == MFVideoTransFunc_sRGB ? 13u : 1u;
 
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {

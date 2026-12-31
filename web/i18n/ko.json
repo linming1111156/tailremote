@@ -64,6 +64,7 @@
   "conn.reverseControl": "{name}에서 이 기기를 제어 중입니다. 전환하면 기존 원격 세션이 종료됩니다.",
   "conn.kept": "기존 연결을 유지했습니다.",
   "toolbar.aria": "데스크톱 제어",
+  "toolbar.move": "도구 모음 이동(드래그 또는 방향 키)",
   "toolbar.pin": "도구 모음 고정",
   "toolbar.pinTitle": "도구 모음 고정(항상 표시)",
   "toolbar.unpinTitle": "고정 해제(자동 숨김)",

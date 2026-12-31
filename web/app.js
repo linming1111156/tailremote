@@ -7,6 +7,7 @@ import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
+import { installToolbarPosition } from './toolbar-position.js';
 import { installPanels } from './panels.js';
 import { installGamepadOverlay } from './gamepad-overlay.js';
 import { $, initOverlay } from './overlay.js';
@@ -451,6 +452,10 @@ function startViewer() {
       collapse();
     }, waitMs);
   }
+  installToolbarPosition($('viewer'), toolbar, $('revealBar'), {
+    pauseHide: () => clearTimeout(hideTimer),
+    resumeHide: () => scheduleHide(),
+  });
   refreshPin();
 
   function showNoDisplay(status) {

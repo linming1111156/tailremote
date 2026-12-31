@@ -174,9 +174,23 @@ static void video_clock_contract(void) {
     printf("video: static repeat, delayed capture, equal timestamps and RTP wrap passed\n");
 }
 
+static void video_long_clock_contract(void) {
+    const uint64_t hours[] = {1, 13, 14, 30, 72};
+    for (unsigned i = 0; i < sizeof(hours) / sizeof(hours[0]); ++i) {
+        const uint64_t seconds = hours[i] * 3600ULL;
+        const uint64_t ticks = tr_media_video_pts_90k(seconds * 1000000ULL + 1375ULL);
+        CHECK(ticks == seconds * 90000ULL + 123ULL);
+        CHECK(tr_media_video_ticks_to_ns((int64_t)ticks) ==
+              (int64_t)(seconds * 1000000000ULL + 123ULL * 1000000000ULL / 90000ULL));
+        CHECK(tr_media_video_pts_90k(seconds * 1000000ULL + 2000ULL) > ticks);
+    }
+    printf("video: full timestamps through 72 hours passed\n");
+}
+
 int main(void) {
     audio_clock_contract();
     audio_rtp_jitter_contract();
     video_clock_contract();
+    video_long_clock_contract();
     return 0;
 }
