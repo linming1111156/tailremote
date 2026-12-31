@@ -3,6 +3,20 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.6.1 (2026-12-31)
+
+A focused macOS update that fixes Apple M1 TailVision video startup, sharpens static text on Apple Silicon, and adds connected stream diagnostics.
+
+### Highlights
+- **Apple M1 TailVision fix**: Worked around an Apple M1 hardware encoder bug so M1 Macs keep the full TailVision experience without disabling it (#455, #459).
+- **Automatic standard HEVC fallback**: Automatically falls back to standard HEVC encoding if VideoToolbox quality probing or setup ever stalls (#455).
+- **Sharper static text and keyframes**: Fixed blurry text on static screens after scrolling stops or keyframe refreshes on macOS HEVC (#464, #465).
+- **Higher default macOS bitrate cap**: Raised the default macOS stream bitrate cap from 25 Mbps to 50 Mbps to match Windows and Linux (#457).
+- **Connected Copy for AI diagnostics**: Added one-click Copy for AI under Stream Settings > Advanced while connected, including resolution, codec, bitrate, and TailVision telemetry.
+
+### Fixes
+- **Display resolution codec-level reconnect**: Automatically reconnects viewers when raising Host Resolution exceeds the negotiated codec level (#461).
+
 ## v2.6.0 (2026-12-31)
 
 In 2.6, the sharpest image gets sharper. I introduce **TailVision**, a built-from-scratch image quality engine that keeps image crisp and scrolling smooth with less bandwidth and even lower latency on NVIDIA GPUs, even on weak connections. [Behind the scenes: how TailVision works](https://lewiso.com/writing/tailvision-for-human-eyes)

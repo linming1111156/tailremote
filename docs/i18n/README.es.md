@@ -54,7 +54,7 @@ O, si prefieres el método tradicional:
 
 | Plataforma | Requisitos | Descarga directa |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,57 MB) · [Réplica R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,59 MB) · [Réplica R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
 | **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,56 MB) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Réplica R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 | **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0,36 MB) · [Matriz de soporte](../../linux/README.md) |
 

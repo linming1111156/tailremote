@@ -64,6 +64,12 @@ static struct {
     double magnify_amount;
 
     int settle_calls;
+    int disable_dmabuf_calls;
+    int dmabuf_probe_calls;
+    tr_codec_t dmabuf_probe_codec;
+    bool dmabuf_probe_hdr;
+    bool encoder_supports_dmabuf;
+    tr_capture_backend_t capture_backend;
     tr_capture_t capture;
     tailrtc_config_t rtc;
     int encode_calls;
@@ -206,7 +212,13 @@ void tr_capture_set_hdr(tr_capture_t *cap, bool hdr) { (void)cap; (void)hdr; }
 void tr_capture_set_show_cursor(tr_capture_t *cap, bool show_cursor) { (void)cap; (void)show_cursor; }
 void tr_capture_stop(tr_capture_t *cap) { (void)cap; }
 void tr_capture_destroy(tr_capture_t *cap) { (void)cap; }
-void tr_capture_disable_dmabuf(tr_capture_t *cap) { (void)cap; }
+void tr_capture_disable_dmabuf(tr_capture_t *cap) {
+    (void)cap;
+    g_rec.disable_dmabuf_calls++;
+}
+tr_capture_backend_t tr_capture_detect_backend(void) {
+    return g_rec.capture_backend;
+}
 int tr_capture_get_drm_render_idx(const tr_capture_t *cap) { (void)cap; return 0; }
 void tr_capture_request_settle(tr_capture_t *cap) {
     g_rec.settle_calls++;
@@ -238,6 +250,12 @@ void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min, uint32_t max) { (v
 int tr_encoder_set_bitrate(tr_encoder_t *enc, uint32_t bitrate_bps) { (void)enc; (void)bitrate_bps; return 0; }
 const char *tr_encoder_backend_name(const tr_encoder_t *enc) { (void)enc; return "sw_h264"; }
 tr_codec_t tr_encoder_codec(const tr_encoder_t *enc) { (void)enc; return TR_CODEC_H264; }
+bool tr_encoder_supports_dmabuf(tr_codec_t codec, bool hdr) {
+    g_rec.dmabuf_probe_calls++;
+    g_rec.dmabuf_probe_codec = codec;
+    g_rec.dmabuf_probe_hdr = hdr;
+    return g_rec.encoder_supports_dmabuf;
+}
 
 tr_audio_t *tr_audio_create(tr_audio_pkt_cb cb, void *userdata) { (void)cb; (void)userdata; return NULL; }
 int tr_audio_start(tr_audio_t *audio) { (void)audio; return 0; }
@@ -401,9 +419,38 @@ int main(void) {
     CHECK(g_rec.settle_calls == 1);
 
     reset_rec();
+    g_rec.capture_backend = TR_CAPTURE_BACKEND_PORTAL;
+    s.codec = TR_CODEC_HEVC;
+    s.hdr_requested = true;
+    g_rec.encoder_supports_dmabuf = false;
+    s.cap = tr_host_create_capture(&s);
+    CHECK(s.cap != NULL);
+    CHECK(g_rec.dmabuf_probe_calls == 1);
+    CHECK(g_rec.dmabuf_probe_codec == TR_CODEC_HEVC);
+    CHECK(g_rec.dmabuf_probe_hdr == true);
+    CHECK(g_rec.disable_dmabuf_calls == 1);
+
+    reset_rec();
+    g_rec.capture_backend = TR_CAPTURE_BACKEND_WLR;
+    s.codec = TR_CODEC_H264;
+    s.hdr_requested = false;
+    g_rec.encoder_supports_dmabuf = false;
+    s.cap = tr_host_create_capture(&s);
+    CHECK(s.cap != NULL);
+    CHECK(g_rec.dmabuf_probe_calls == 0);
+    CHECK(g_rec.disable_dmabuf_calls == 0);
+
+    reset_rec();
+    g_rec.capture_backend = TR_CAPTURE_BACKEND_PORTAL;
+    s.codec = TR_CODEC_H264;
+    s.hdr_requested = false;
+    g_rec.encoder_supports_dmabuf = true;
     s.rtc = tr_host_create_rtc(&s);
     s.cap = tr_host_create_capture(&s);
-    s.codec = TR_CODEC_H264;
+    CHECK(g_rec.dmabuf_probe_calls == 1);
+    CHECK(g_rec.dmabuf_probe_codec == TR_CODEC_H264);
+    CHECK(g_rec.dmabuf_probe_hdr == false);
+    CHECK(g_rec.disable_dmabuf_calls == 0);
     atomic_store(&s.connected, true);
     atomic_store(&s.codec_mismatch, false);
     CHECK(g_rec.rtc.on_request_keyframe && s.cap && s.cap->on_frame);

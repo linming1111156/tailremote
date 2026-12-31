@@ -66,6 +66,7 @@ typedef struct slab_emit_ctx_s {
     uint32_t cur_idx;
     uint8_t hdr_len;
     uint8_t twcc_offset;
+    bool refinement;
     uint64_t enqueue_ms;
     uint64_t pkts_added;
     int emit_failed;
@@ -98,7 +99,8 @@ static int slab_commit_cb(void *vctx, size_t pkt_len)
         (uint16_t)pkt_len,
         ctx->hdr_len,
         ctx->twcc_offset,
-        ctx->enqueue_ms);
+        ctx->enqueue_ms,
+        ctx->refinement);
     ctx->pkts_added++;
     if (ctx->pkts_added == 1u || (ctx->pkts_added & 31u) == 0u) {
         tailrtc_wake_io_thread(ctx->rtc);
@@ -174,6 +176,7 @@ int tailrtc_send_video_frame_ex(tailrtc_t *rtc, const tailrtc_video_frame_t *fra
     slab_emit_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.rtc = rtc;
+    ctx.refinement = frame->is_refinement != 0;
     ctx.enqueue_ms = tailrtc_now_ms();
 
     tailrtc_mutex_lock(&rtc->send_lock);

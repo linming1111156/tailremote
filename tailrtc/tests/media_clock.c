@@ -219,8 +219,52 @@ static void test_clean_lan_post_idr_pacer_debt_bound(void)
     tailrtc_destroy(rtc);
 }
 
+static void test_refinement_then_motion(bool resume)
+{
+    tailrtc_t *rtc = loopback_video();
+    rtc->io_rtt_ms = rtc->bwe.min_rtt_ms = 40;
+    rtc->bwe.acked_bps = rtc->bwe.target_bps;
+    rtc->bwe.last_send_us = tailrtc_now_us();
+    static const uint8_t idr[200 * 1024] = {0, 0, 0, 1, 0x26, 0x01, 0x80};
+    static const uint8_t motion[5500] = {0, 0, 0, 1, 0x02, 0x01, 0x80};
+    tailrtc_video_frame_t frame = {.codec = TAILRTC_CODEC_H265, .data = idr, .len = sizeof(idr),
+                                   .rtp_timestamp_90khz = 90000, .is_keyframe = 1, .is_refinement = 1};
+    int packets = tailrtc_send_video_frame_ex(rtc, &frame);
+    CHECK(packets > 0);
+    CHECK(tailrtc_drain_tx_slab(rtc) == 3);
+    if (resume) {
+        frame.data = motion;
+        frame.len = sizeof(motion);
+        frame.is_keyframe = frame.is_refinement = 0;
+        frame.rtp_timestamp_90khz += 1500;
+        int more = tailrtc_send_video_frame_ex(rtc, &frame);
+        CHECK(more > 0);
+        packets += more;
+    }
+
+    unsigned elapsed = 0;
+    uint8_t sink[2048];
+    while (tailrtc_slab_used(&rtc->tx_slab) && elapsed < 500) {
+        while (tailrtc_recvfrom(rtc->sock, sink, sizeof(sink), 0, NULL, NULL) > 0) {}
+        uint64_t queued = tailrtc_now_ms() - ++elapsed;
+        uint32_t tail = atomic_load(&rtc->tx_slab.tail);
+        uint32_t head = atomic_load(&rtc->tx_slab.head);
+        for (uint32_t i = tail; i != head; ++i)
+            rtc->tx_slab.slots[i & TAILRTC_SLAB_MASK].enqueue_ms = queued;
+        rtc->pacer_last_us = tailrtc_now_us() - 1000;
+        tailrtc_drain_tx_slab(rtc);
+    }
+    CHECK(atomic_load(&rtc->tx_slab.drops) == 0);
+    CHECK(tailrtc_slab_used(&rtc->tx_slab) == 0);
+    CHECK(atomic_load(&rtc->packets_sent) == (uint64_t)packets);
+    CHECK(resume ? elapsed <= 250 : elapsed >= 350);
+    tailrtc_destroy(rtc);
+}
+
 void test_media_clock_contract(void)
 {
+    test_refinement_then_motion(false);
+    test_refinement_then_motion(true);
     test_clean_lan_post_idr_pacer_debt_bound();
     test_video_expiry_frame_boundary();
 

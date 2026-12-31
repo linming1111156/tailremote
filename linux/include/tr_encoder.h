@@ -58,6 +58,7 @@ tr_codec_t tr_encoder_codec(const tr_encoder_t *enc);
 /* Probe whether a hardware HEVC encoder is available on this machine. */
 bool tr_encoder_supports_hevc(void);
 bool tr_encoder_supports_hdr10(void);
+bool tr_encoder_supports_dmabuf(tr_codec_t codec, bool hdr);
 
 typedef struct {
     const char *backend; /* "nvenc", "vaapi", "sw_h264", or "none" */

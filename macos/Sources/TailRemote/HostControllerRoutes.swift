@@ -436,6 +436,8 @@ extension HostController {
             throw PlatformError("This display is unavailable.", status: 404)
         }
         let mode = try JSONObject.decode(req.body)
+        let sessionID = try JSONObject.optString(mode, "sessionID")
+        if let sessionID { try authorizeSessionAccess(req, sessionID: sessionID) }
         let isRestore = try JSONObject.optBool(mode, "restore") == true
         let refreshRate = try JSONObject.optDouble(mode, "refreshRate")
         if let refreshRate, refreshRate <= 0 {
@@ -457,7 +459,11 @@ extension HostController {
         } else {
             throw PlatformError("Supply width, height and hiDPI, or request restore.", status: 400)
         }
+        var previousPixels: Int?
         try await runDisplayMutation {
+            if sessionID != nil, let previous = CGDisplayCopyDisplayMode(id) {
+                previousPixels = previous.pixelWidth * previous.pixelHeight
+            }
             if let target {
                 try await displays.match(
                     id,
@@ -471,7 +477,11 @@ extension HostController {
             }
         }
         await media.refreshDisplayGeometry(displayID: id)
-        guard let row = displays.row(id) else { throw PlatformError("This display is unavailable.", status: 404) }
+        guard var row = displays.row(id) else { throw PlatformError("This display is unavailable.", status: 404) }
+        if let sessionID, let previousPixels, let w = row["pixelWidth"] as? Int, let h = row["pixelHeight"] as? Int,
+           w * h > previousPixels, media.modeNeedsReconnect(sessionID: sessionID, displayID: id, width: w, height: h) {
+            row["reconnectRequired"] = true
+        }
         return row
     }
 }

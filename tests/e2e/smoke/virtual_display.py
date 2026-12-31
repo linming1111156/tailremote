@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
+import time
 from typing import Any
+from urllib.parse import quote
 
 from . import CheckResult
 from .cdp import CDPClient
@@ -360,3 +364,101 @@ def run_virtual_display_smoke(cdp: CDPClient, session_id: str) -> CheckResult:
     if res.get("cleanupError"):
         detail = f"{detail}; cleanup={res['cleanupError']}"
     return CheckResult("6. Virtual /mode", ok, detail)
+
+
+def run_mode_upgrade_smoke(cdp: CDPClient, session_id: str) -> CheckResult:
+    """Exercise Match Screen, a new offer, and decoded dimensions on a virtual output."""
+    name = "9. Host Resolution"
+
+    def evaluate(js: str):
+        return cdp.evaluate(js, session_id)
+
+    def metrics(w: int, h: int):
+        cdp.call("Emulation.setDeviceMetricsOverride", {
+            "width": 1920, "height": 1080, "screenWidth": w, "screenHeight": h,
+            "deviceScaleFactor": 1, "mobile": False,
+        }, session_id=session_id)
+
+    def wait_frame(w: int, h: int):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            state = evaluate("""(() => {
+              const v = document.querySelector('video'), s = window.__smoke;
+              return [v?.videoWidth, v?.videoHeight, s?.sessionId, s?.peer?.connectionState];
+            })()""")
+            if state[:2] == [w, h] and state[2] and state[3] == "connected":
+                return state[2]
+            time.sleep(.1)
+        raise RuntimeError(f"Expected decoded {w}x{h}, got {state}")
+
+    def match_screen(w: int, h: int):
+        metrics(w, h)
+        evaluate("""(async () => {
+          if (document.querySelector('#panel')?.open) document.getElementById('panel').close();
+          document.getElementById('displayButton').click();
+          const until = performance.now() + 5000;
+          while (performance.now() < until) {
+            const b = document.querySelector('#panel [data-match]');
+            if (b && !b.disabled && !b.hidden) { b.click(); return; }
+            await new Promise(r => setTimeout(r, 50));
+          }
+          throw new Error('Match Screen unavailable');
+        })()""")
+
+    status = evaluate("fetch('/api/status').then(r => r.json())")
+    windows_driver_missing = status.get("platform") == "windows" and (
+        not status.get("virtualDisplayDriverInstalled") or status.get("virtualDisplayDriverDisabled")
+    )
+    if status.get("virtualDisplays") is False or status.get("displayModes") is False or windows_driver_missing:
+        return CheckResult(name, True, "Virtual display unavailable", skipped=True, status_label="SKIP")
+    original = next((d for d in status["displays"] if d.get("isVirtual")), None)
+    def request(path: str, method: str, body=None):
+        args = [path, method] if body is None else [path, method, body]
+        return evaluate("""(async (path, method, body) => {
+          const response = await fetch(path, {method, headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body)});
+          if (!response.ok) throw Error(await response.text());
+          return response.json();
+        })""" + f"(...{json.dumps(args)})")
+
+    initial = {"width": 1280, "height": 720, "hiDPI": False, "refreshRate": 60}
+    path = None
+    try:
+        display = original or request("/api/displays", "POST", initial)
+        display_id = quote(display["id"], safe="")
+        path = "/api/displays/" + display_id
+        if original:
+            request(path + "/mode", "POST", initial)
+        metrics(1280, 720)
+        origin = evaluate("location.origin")
+        cdp.call("Page.navigate", {"url": f"{origin}/display/{display_id}?codec=h264"}, session_id=session_id)
+        first = wait_frame(1280, 720)
+        answer = evaluate("window.__smoke.peer.remoteDescription.sdp")
+        if not re.search(r"profile-level-id=[0-9a-f]{4}20\b", answer, re.I):
+            raise RuntimeError("Initial offer did not negotiate H.264 Level 3.2")
+        if request(path + "/mode", "POST", dict(initial, sessionID=first)).get("reconnectRequired"):
+            raise RuntimeError("Unchanged 720p mode requested a reconnect")
+        match_screen(1920, 1080)
+        second = wait_frame(1920, 1080)
+        if second == first:
+            raise RuntimeError("1080p retained the Level 3.2 session")
+        match_screen(1280, 720)
+        if wait_frame(1280, 720) != second:
+            raise RuntimeError("Lowering to 720p replaced the session")
+        match_screen(1920, 1080)
+        if wait_frame(1920, 1080) != second:
+            raise RuntimeError("Returning to 1080p replaced the session with sufficient codec limits")
+        return CheckResult(name, True, "First 1080p upgrade reconnected, then 720p and 1080p retained the session")
+    except RuntimeError as error:
+        return CheckResult(name, False, str(error))
+    finally:
+        if path:
+            if original:
+                restore = {"width": original["width"], "height": original["height"],
+                           "hiDPI": original["pixelWidth"] > original["width"]}
+                if original.get("refreshRate", 0) > 0:
+                    restore["refreshRate"] = original["refreshRate"]
+                request(path + "/mode", "POST", restore)
+            else:
+                request(path, "DELETE")
+        cdp.call("Emulation.clearDeviceMetricsOverride", {}, session_id=session_id)

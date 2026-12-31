@@ -7,6 +7,7 @@ void tailrtc_slab_init(tailrtc_slab_t *slab)
     }
     atomic_init(&slab->head, 0u);
     atomic_init(&slab->tail, 0u);
+    atomic_init(&slab->motion_end, 0u);
     atomic_init(&slab->drops, 0u);
 }
 
@@ -18,6 +19,7 @@ uint8_t *tailrtc_slab_acquire_write(tailrtc_slab_t *slab, uint32_t *out_idx)
         atomic_fetch_add_explicit(&slab->drops, 1u, memory_order_relaxed);
         return NULL;
     }
+    if (head == tail) atomic_store_explicit(&slab->motion_end, head, memory_order_relaxed);
     *out_idx = head;
     return slab->slots[head & TAILRTC_SLAB_MASK].data;
 }
@@ -27,19 +29,21 @@ void tailrtc_slab_commit_write_ex(tailrtc_slab_t *slab,
                                   uint16_t len,
                                   uint8_t hdr_len,
                                   uint8_t twcc_offset,
-                                  uint64_t enqueue_ms)
+                                  uint64_t enqueue_ms,
+                                  bool refinement)
 {
     tailrtc_slab_slot_t *slot = &slab->slots[idx & TAILRTC_SLAB_MASK];
     slot->len = len;
     slot->hdr_len = hdr_len;
     slot->twcc_offset = twcc_offset;
     slot->enqueue_ms = enqueue_ms;
+    if (!refinement) atomic_store_explicit(&slab->motion_end, idx + 1u, memory_order_relaxed);
     atomic_store_explicit(&slab->head, idx + 1u, memory_order_release);
 }
 
 void tailrtc_slab_commit_write(tailrtc_slab_t *slab, uint32_t idx, uint16_t len, uint64_t enqueue_ms)
 {
-    tailrtc_slab_commit_write_ex(slab, idx, len, 0u, 0u, enqueue_ms);
+    tailrtc_slab_commit_write_ex(slab, idx, len, 0u, 0u, enqueue_ms, false);
 }
 
 tailrtc_slab_slot_t *tailrtc_slab_peek_slot(tailrtc_slab_t *slab, uint32_t *out_idx)

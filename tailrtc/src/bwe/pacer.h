@@ -6,7 +6,7 @@
 enum { AUDIO_VIDEO_BURST_LIMIT = 16384 };
 
 static int compute_pacer_params(const tailrtc_t *rtc,
-                                uint64_t now_us,
+                                bool refinement, uint64_t now_us,
                                 double *out_pacing_bps,
                                 double *out_max_burst_bytes,
                                 double *out_max_debt_bytes)
@@ -42,7 +42,8 @@ static int compute_pacer_params(const tailrtc_t *rtc,
         max_debt_bytes = max_burst_bytes;
     }
     int limited = 0;
-    if (atomic_load_explicit(&rtc->pace_video_bursts, memory_order_relaxed) && rtc->bwe.last_send_us > 0) {
+    if ((refinement || atomic_load_explicit(&rtc->pace_video_bursts, memory_order_relaxed)) &&
+        rtc->bwe.last_send_us > 0) {
         double delivery = tailrtc_bwe_burst_bps(&rtc->bwe);
         double cap = pacing_bps;
         int opening = rtc->io_rtt_ms <= 0 || rtc->bwe.acked_bps <= 0;
@@ -56,6 +57,7 @@ static int compute_pacer_params(const tailrtc_t *rtc,
         } else if (!clean_lan && delivery > 0 && delivery < 1.5 * rtc->bwe.max_bps) {
             cap = fmax(pacing_floor, delivery);
         }
+        if (refinement && !clean_lan) cap = fmin(cap, target_bps);
         if (cap < pacing_bps) {
             limited = 1;
             pacing_bps = cap;
@@ -69,14 +71,14 @@ static int compute_pacer_params(const tailrtc_t *rtc,
     return limited;
 }
 
-static int refill_pacer_tokens(tailrtc_t *rtc,
+static int refill_pacer_tokens(tailrtc_t *rtc, bool refinement,
                                double *out_pacing_bps,
                                double *out_max_burst_bytes,
                                double *out_max_debt_bytes)
 {
     uint64_t now_us = tailrtc_now_us();
     double pacing_bps = 2500000.0, max_burst_bytes = 65536.0, max_debt_bytes = 16384.0;
-    int limited = compute_pacer_params(rtc, now_us, &pacing_bps, &max_burst_bytes, &max_debt_bytes);
+    int limited = compute_pacer_params(rtc, refinement, now_us, &pacing_bps, &max_burst_bytes, &max_debt_bytes);
     if (rtc->pacer_last_us == 0) {
         rtc->pacer_last_us = now_us;
         rtc->pacer_tokens_bytes = max_burst_bytes;

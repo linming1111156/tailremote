@@ -22,6 +22,11 @@ typedef struct {
     unsigned int    pass2_count_override;
     VAStatus        pass1_status;
     VAStatus        pass2_status;
+    VAStatus        create_config_status;
+    VAProfile       last_cfg_profile;
+    VAEntrypoint    last_cfg_entrypoint;
+    int             create_config_calls;
+    int             destroy_config_calls;
     int             query_calls;
     int             create_surfaces_calls;
     int             begin_picture_calls;
@@ -35,6 +40,7 @@ static void mock_reset(void) {
     memset(&g_mock, 0, sizeof(g_mock));
     g_mock.pass1_status = VA_STATUS_SUCCESS;
     g_mock.pass2_status = VA_STATUS_SUCCESS;
+    g_mock.create_config_status = VA_STATUS_SUCCESS;
     g_mock.next_surface_id = 100u;
     g_mock.next_buffer_id = 200u;
 }
@@ -42,10 +48,15 @@ static void mock_reset(void) {
 static VAStatus mock_vaCreateConfig(VADisplay dpy, VAProfile profile, VAEntrypoint entrypoint,
                                     VAConfigAttrib *attrib_list, int num_attribs, VAConfigID *config_id) {
     (void)dpy;
-    (void)profile;
-    (void)entrypoint;
     (void)attrib_list;
     (void)num_attribs;
+    g_mock.create_config_calls++;
+    g_mock.last_cfg_profile = profile;
+    g_mock.last_cfg_entrypoint = entrypoint;
+    if (g_mock.create_config_status != VA_STATUS_SUCCESS) {
+        *config_id = VA_INVALID_ID;
+        return g_mock.create_config_status;
+    }
     *config_id = 11u;
     return VA_STATUS_SUCCESS;
 }
@@ -53,6 +64,7 @@ static VAStatus mock_vaCreateConfig(VADisplay dpy, VAProfile profile, VAEntrypoi
 static VAStatus mock_vaDestroyConfig(VADisplay dpy, VAConfigID config_id) {
     (void)dpy;
     (void)config_id;
+    g_mock.destroy_config_calls++;
     return VA_STATUS_SUCCESS;
 }
 
@@ -313,11 +325,48 @@ static void test_multi_entry_heap_and_clamping(void) {
     CHECK(!tr_vaapi_config_supports_drm_prime2(&enc.libs, enc.dpy, 11u));
 }
 
+static void test_display_supports_drm_prime2_contract(void) {
+    tr_vaapi_ctx_t enc;
+
+    mock_reset();
+    init_mock_ctx(&enc);
+    set_mem_type_attrib(0, TEST_MEM_TYPE_VA | VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME);
+    g_mock.attrib_count = 1u;
+    CHECK(!tr_vaapi_display_supports_drm_prime2(&enc.libs, enc.dpy));
+    CHECK(g_mock.create_config_calls == 1);
+    CHECK(g_mock.destroy_config_calls == 1);
+    CHECK(g_mock.last_cfg_profile == VAProfileNone);
+    CHECK(g_mock.last_cfg_entrypoint == VAEntrypointVideoProc);
+
+    mock_reset();
+    init_mock_ctx(&enc);
+    set_mem_type_attrib(0, TEST_MEM_TYPE_VA | VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2);
+    g_mock.attrib_count = 1u;
+    CHECK(tr_vaapi_display_supports_drm_prime2(&enc.libs, enc.dpy));
+    CHECK(g_mock.create_config_calls == 1);
+    CHECK(g_mock.destroy_config_calls == 1);
+
+    mock_reset();
+    init_mock_ctx(&enc);
+    g_mock.create_config_status = 1;
+    CHECK(!tr_vaapi_display_supports_drm_prime2(&enc.libs, enc.dpy));
+    CHECK(g_mock.create_config_calls == 1);
+    CHECK(g_mock.destroy_config_calls == 0);
+
+    mock_reset();
+    init_mock_ctx(&enc);
+    enc.libs.vaQuerySurfaceAttributes = NULL;
+    CHECK(!tr_vaapi_display_supports_drm_prime2(&enc.libs, enc.dpy));
+    CHECK(g_mock.create_config_calls == 1);
+    CHECK(g_mock.destroy_config_calls == 1);
+}
+
 int main(void) {
     test_rejects_legacy_prime_only_and_caches();
     test_accepts_prime2_and_runs_vpp();
     test_fail_open_cases();
     test_multi_entry_heap_and_clamping();
+    test_display_supports_drm_prime2_contract();
     printf("PASS test_vaapi_dmabuf_import\n");
     return 0;
 }

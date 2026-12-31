@@ -267,7 +267,7 @@ final class HostController {
             case ("GET", "/api/status"):
                 AppUpdater.shared.checkIfStale()
                 let system = await PlatformStatusCache.shared.snapshot()
-                let sessions = await media.sessionSummaries()
+                let sessions = await media.sessionSummaries(displayKey: displays.stableID)
                 response = buildStatusPayload(req, sessions: sessions, system: system)
             case ("GET", "/api/peers"):
                 guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }

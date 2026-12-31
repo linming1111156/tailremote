@@ -32,6 +32,8 @@ struct MediaTransportSessionSnapshot {
     let framesEncoded: Int?
     let fps: Double?
     var dataSaver: Bool?
+    var encoderFallbackReason: String?
+    var qualityFields: [String: Any] = [:]
 }
 
 @MainActor
@@ -153,10 +155,11 @@ final class MediaEngine {
     }
 
     var supportedCodecs: [String] { backend.supportedCodecs }
+    func capture(sessionID: String) -> MediaCapture? { sessions[sessionID]?.capture }
     var sessionCount: Int { sessions.count }
     var lastSessionError: String?
 
-    func sessionSummaries() async -> [[String: Any]] {
+    func sessionSummaries(displayKey: (CGDirectDisplayID) -> String) async -> [[String: Any]] {
         var summaries: [[String: Any]] = []
         for (id, session) in Array(sessions).insertionSorted(by: { $0.key < $1.key }) {
             let snap = await session.transport.snapshot()
@@ -167,7 +170,14 @@ final class MediaEngine {
                 "connectionState": snap.connectionState,
                 "iceState": snap.iceState
             ]
+            summary.merge(snap.qualityFields) { _, new in new }
+            summary["displayId"] = displayKey(session.displayID)
+            if session.capture.nativePixelSize.width > 0 {
+                summary["sourceWidth"] = session.capture.nativePixelSize.width
+                summary["sourceHeight"] = session.capture.nativePixelSize.height
+            }
             if let saver = snap.dataSaver { summary["dataSaver"] = saver }
+            if let reason = snap.encoderFallbackReason { summary["encoderFallbackReason"] = reason }
             if let encoder = snap.encoder { summary["encoder"] = encoder }
             if let width = snap.width { summary["width"] = width }
             if let height = snap.height { summary["height"] = height }
@@ -346,6 +356,11 @@ final class MediaEngine {
             session.setDisplay(displayID)
             return true
         }
+    }
+
+    func modeNeedsReconnect(sessionID: String, displayID: CGDirectDisplayID, width: Int, height: Int) -> Bool {
+        guard let session = sessions[sessionID], session.displayID == displayID else { return false }
+        return session.capture.exceedsCodecLevel(width: width, height: height)
     }
 
     func refreshDisplayGeometry(displayID: CGDirectDisplayID) async {

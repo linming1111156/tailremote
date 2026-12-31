@@ -57,6 +57,7 @@ export function renderStreamPanel({
   setDataSaver,
   refreshHud,
   subscribeRtcStats,
+  copyQuality,
   getLatestRtcStats,
   closePanel,
 }) {
@@ -144,7 +145,20 @@ export function renderStreamPanel({
   };
   relayFixRow.append(relayFixBtn);
   readings.append(relayFixRow);
-  details.append(readings);
+  const qualityCopy = el('button', t('ai.copy'), 'panelActionBtn');
+  qualityCopy.type = 'button';
+  let qualityCopyTimer;
+  qualityCopy.onclick = async () => {
+    const session = getCurrent();
+    if (session?.pc.connectionState !== 'connected') return;
+    const ok = await copyQuality(session);
+    if (ok && qualityCopy.isConnected) {
+      qualityCopy.textContent = t('ai.copied');
+      clearTimeout(qualityCopyTimer);
+      qualityCopyTimer = setTimeout(() => { qualityCopy.textContent = t('ai.copy'); }, 2000);
+    }
+  };
+  details.append(readings, qualityCopy);
   content.append(details);
 
   const join = (...values) => values.filter(Boolean).join(' · ');
@@ -266,6 +280,7 @@ export function renderStreamPanel({
     dispose() {
       stopStats?.();
       stopStats = null;
+      clearTimeout(qualityCopyTimer);
       clearTimeout(relayCopyTimer);
       relayCopyTimer = null;
     },

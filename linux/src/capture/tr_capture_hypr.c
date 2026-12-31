@@ -565,8 +565,10 @@ void tr_capture_disable_dmabuf(tr_capture_t *cap) {
             tr_capture_pw_disable_dmabuf(cap->pw_cap);
             return;
         }
-        atomic_store(&cap->cursor_dirty, true);
-        wake_capture_thread(cap);
+        if (atomic_load(&cap->active)) {
+            atomic_store(&cap->cursor_dirty, true);
+            wake_capture_thread(cap);
+        }
     }
 }
 

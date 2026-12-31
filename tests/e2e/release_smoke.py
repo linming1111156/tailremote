@@ -58,7 +58,7 @@ if __package__:
     from .smoke.clipboard import run_clipboard_smoke
     from .smoke.stream_mode import run_stream_mode_upgrade_smoke
     from .smoke.video_cadence import run_video_cadence_smoke
-    from .smoke.virtual_display import run_virtual_display_smoke
+    from .smoke.virtual_display import run_mode_upgrade_smoke, run_virtual_display_smoke
     from .smoke.web_auth_checks import unlock_direct
     from .smoke.web_harness import find_chrome, launch_chrome
 else:
@@ -68,7 +68,7 @@ else:
     from smoke.clipboard import run_clipboard_smoke
     from smoke.stream_mode import run_stream_mode_upgrade_smoke
     from smoke.video_cadence import run_video_cadence_smoke
-    from smoke.virtual_display import run_virtual_display_smoke
+    from smoke.virtual_display import run_mode_upgrade_smoke, run_virtual_display_smoke
     from smoke.web_auth_checks import unlock_direct
     from smoke.web_harness import find_chrome, launch_chrome
 
@@ -631,6 +631,9 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
 
         # ---- Check 8: Data Saver -> Auto H.264 Resolution ----
         results.append(run_stream_mode_upgrade_smoke(cdp, target_url, timeout=args.timeout))
+
+        if not args.skip_virtual_display:
+            results.append(run_mode_upgrade_smoke(cdp, session_id))
 
         return results
     finally:

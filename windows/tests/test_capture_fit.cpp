@@ -372,6 +372,17 @@ static void testDxgiRotationPolicy() {
 }
 
 int main() {
+    const auto level32 = tr_capture_fit_resolve_h264("42e020");
+    CHECK(tr_capture_mode_needs_reconnect(1280, 720, 1920, 1080, 60, &level32, 0, 0));
+    CHECK(!tr_capture_mode_needs_reconnect(1280, 720, 1280, 720, 60, &level32, 0, 0));
+    CHECK(!tr_capture_mode_needs_reconnect(1920, 1080, 1280, 720, 60, &level32, 0, 0));
+    CHECK(!tr_capture_mode_needs_reconnect(1280, 720, 1920, 1080, 60, &level32, 1280, 720));
+    const auto level42 = tr_capture_fit_resolve_h264("42e02a");
+    CHECK(!tr_capture_mode_needs_reconnect(1280, 720, 1920, 1080, 60, &level42, 0, 0));
+    const auto level52 = tr_capture_fit_resolve_h264("42e034");
+    CHECK(!tr_capture_mode_needs_reconnect(3840, 1080, 5120, 1440, 60, &level52, 0, 0));
+    const auto hevc = tr_capture_fit_resolve_hevc("level-id=93", 0);
+    CHECK(tr_capture_mode_needs_reconnect(1280, 720, 1920, 1080, 30, &hevc, 0, 0));
     testApple5kH264();
     testApple5kAnd6kHevc();
     testUltrawideAndStandardResolutions();

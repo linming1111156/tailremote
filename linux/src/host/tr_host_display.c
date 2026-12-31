@@ -3,8 +3,9 @@
 #include "tr_json.h"
 #include <math.h>
 
-void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d, bool hdr, tr_capture_backend_t backend) {
+void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d, bool hdr, tr_capture_backend_t backend, bool reconnect) {
     tr_jb_obj_begin(jb);
+    if (reconnect) tr_jb_kv_bool(jb, "reconnectRequired", true);
     tr_jb_kv_str(jb, "id", d->id);
     tr_jb_kv_str(jb, "name", d->name[0] ? d->name : d->id);
     float scale = (d->scale > 0.1f) ? d->scale : 1.0f;

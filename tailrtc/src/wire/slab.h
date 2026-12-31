@@ -2,6 +2,7 @@
 #define TAILRTC_SLAB_H
 
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -28,7 +29,14 @@ typedef struct tailrtc_slab_s {
     _Atomic uint32_t head; /* producer write index */
     _Atomic uint32_t tail; /* consumer read index */
     _Atomic uint64_t drops;
+    _Atomic uint32_t motion_end;
 } tailrtc_slab_t;
+
+static inline bool tailrtc_slab_refining(const tailrtc_slab_t *slab, uint32_t idx)
+{
+    uint32_t pending = atomic_load_explicit(&slab->motion_end, memory_order_relaxed) - idx;
+    return pending == 0 || pending > TAILRTC_SLAB_SLOTS;
+}
 
 void tailrtc_slab_init(tailrtc_slab_t *slab);
 uint8_t *tailrtc_slab_acquire_write(tailrtc_slab_t *slab, uint32_t *out_idx);
@@ -38,7 +46,8 @@ void tailrtc_slab_commit_write_ex(tailrtc_slab_t *slab,
                                   uint16_t len,
                                   uint8_t hdr_len,
                                   uint8_t twcc_offset,
-                                  uint64_t enqueue_ms);
+                                  uint64_t enqueue_ms,
+                                  bool refinement);
 const uint8_t *tailrtc_slab_peek_read(tailrtc_slab_t *slab, uint32_t *out_idx, uint16_t *out_len, uint64_t *out_enqueue_ms);
 tailrtc_slab_slot_t *tailrtc_slab_peek_slot(tailrtc_slab_t *slab, uint32_t *out_idx);
 void tailrtc_slab_release_read(tailrtc_slab_t *slab, uint32_t idx);

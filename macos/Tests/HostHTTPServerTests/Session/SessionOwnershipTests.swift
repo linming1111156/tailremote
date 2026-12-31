@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import CoreVideo
+import WebKit
 import XCTest
 @testable import TailRemote
 
@@ -60,6 +62,69 @@ final class SessionOwnershipTests: XCTestCase {
         ))
         XCTAssertEqual(resp.status, 200)
         return try XCTUnwrap(try parseJSON(resp.body)["sessionID"] as? String)
+    }
+
+    @MainActor
+    func testConnectedQualityStatus() async throws {
+        let host = HostController()
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: "A3K9M7")
+        let display = try XCTUnwrap(host.displays.list().first?["id"] as? String)
+        let peer = WKWebView()
+        let offer = try await peer.callAsyncJavaScript("""
+            window.pc = new RTCPeerConnection();
+            pc.addTransceiver('video', {direction:'recvonly'});
+            pc.createDataChannel('control');
+            await pc.setLocalDescription(await pc.createOffer());
+            return pc.localDescription.sdp;
+            """, in: nil, contentWorld: .page)
+        let result = try await host.media.answer(sdp: XCTUnwrap(offer as? String),
+            displayID: XCTUnwrap(host.displays.resolve(display)), fps: 30, codec: "H264", audio: false,
+            hostIPs: ["127.0.0.1"], viewer: nil, direct: true, allowLAN: true, switchDirection: false)
+        let id = result.sessionID
+        defer { host.media.close(sessionID: id) }
+        let capture = try XCTUnwrap(host.media.capture(sessionID: id))
+        func statusRow() async throws -> [String: Any] {
+            let response = await host.handle(HostRequest(
+                method: "GET", path: "/api/status", body: Data(), local: true, direct: false,
+                clientIP: "127.0.0.1", hostHeader: "127.0.0.1:17581"
+            ))
+            XCTAssertEqual(response.status, 200)
+            let status = try parseJSON(response.body)
+            let sessions = try XCTUnwrap(status["sessions"] as? [[String: Any]])
+            return try XCTUnwrap(sessions.first { $0["id"] as? String == id })
+        }
+        _ = try await peer.callAsyncJavaScript("await pc.setRemoteDescription({type:'answer',sdp});",
+                                               arguments: ["sdp": result.sdp], in: nil, contentWorld: .page)
+        var buffer: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, 640, 480, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                           [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer), kCVReturnSuccess)
+        let frame = try XCTUnwrap(buffer)
+        for _ in 0..<100 where capture.stream == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        capture.removeOutput(from: try XCTUnwrap(capture.stream))
+        for _ in 0..<100 {
+            capture.pushCapturedFrame(frame, timestampNs: Int64(DispatchTime.now().uptimeNanoseconds), forceKeyFrame: true)
+            try await Task.sleep(for: .milliseconds(50))
+            if (try await statusRow()["framesEncoded"] as? Int ?? 0) > 0 { break }
+        }
+        let row = try await statusRow()
+        XCTAssertEqual(row["displayId"] as? String, display)
+        XCTAssertEqual(row["codec"] as? String, "H264")
+        XCTAssertGreaterThan(try XCTUnwrap(row["codecProfile"] as? Int), 0)
+        XCTAssertGreaterThan(try XCTUnwrap(row["codecLevel"] as? Int), 0)
+        XCTAssertEqual(row["tailVisionMode"] as? String, "passthrough")
+        XCTAssertGreaterThan(try XCTUnwrap(row["targetBitrateBps"] as? Int), 0)
+        let before = try XCTUnwrap(row["settleRefinements"] as? Int)
+        capture.pushCapturedFrame(frame, timestampNs: Int64(DispatchTime.now().uptimeNanoseconds))
+        var after = before
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(50))
+            let updated = try await statusRow()
+            after = try XCTUnwrap(updated["settleRefinements"] as? Int)
+            if after > before { break }
+        }
+        XCTAssertGreaterThan(after, before)
     }
 
     @MainActor

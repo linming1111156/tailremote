@@ -111,6 +111,7 @@ void tr_capture_set_show_cursor(tr_capture_t *cap, bool show_cursor) { (void)cap
 void tr_capture_stop(tr_capture_t *cap) { (void)cap; }
 void tr_capture_destroy(tr_capture_t *cap) { (void)cap; }
 void tr_capture_disable_dmabuf(tr_capture_t *cap) { (void)cap; }
+tr_capture_backend_t tr_capture_detect_backend(void) { return TR_CAPTURE_BACKEND_WLR; }
 int tr_capture_get_drm_render_idx(const tr_capture_t *cap) { (void)cap; return 0; }
 void tr_capture_request_settle(tr_capture_t *cap) { (void)cap; }
 
@@ -121,6 +122,7 @@ void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min, uint32_t max) { (v
 int tr_encoder_set_bitrate(tr_encoder_t *enc, uint32_t bitrate_bps) { (void)enc; (void)bitrate_bps; return 0; }
 const char *tr_encoder_backend_name(const tr_encoder_t *enc) { (void)enc; return "sw_h264"; }
 tr_codec_t tr_encoder_codec(const tr_encoder_t *enc) { (void)enc; return TR_CODEC_H264; }
+bool tr_encoder_supports_dmabuf(tr_codec_t codec, bool hdr) { (void)codec; (void)hdr; return false; }
 
 tr_audio_t *tr_audio_create(tr_audio_pkt_cb cb, void *userdata) { (void)cb; (void)userdata; return NULL; }
 int tr_audio_start(tr_audio_t *audio) { (void)audio; return 0; }

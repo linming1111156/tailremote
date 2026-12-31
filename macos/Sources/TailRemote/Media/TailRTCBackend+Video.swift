@@ -23,7 +23,8 @@ private func tailrtcVTOutputCallback(
         refconBits = sequence
     }
     let wasForcedKeyFrame = (refconBits & 1) != 0
-    let encodeStartUs = (refconBits >> 1) & 0x7FFF_FFFF
+    let refinement = (refconBits & 2) != 0
+    let encodeStartUs = (refconBits >> 2) & 0x3FFF_FFFF
     let rtpTs90k = UInt32(truncatingIfNeeded: refconBits >> 32)
     if status == noErr, infoFlags.contains(.frameDropped) {
         box.tailVision?.failed(sequence)
@@ -38,11 +39,11 @@ private func tailrtcVTOutputCallback(
         session.armKeyFrame()
         return
     }
-    let nowUs = (DispatchTime.now().uptimeNanoseconds / 1_000) & 0x7FFF_FFFF
-    let deltaUs = (nowUs &- encodeStartUs) & 0x7FFF_FFFF
+    let nowUs = (DispatchTime.now().uptimeNanoseconds / 1_000) & 0x3FFF_FFFF
+    let deltaUs = (nowUs &- encodeStartUs) & 0x3FFF_FFFF
     let encodeDurationNs: UInt64 = (deltaUs < 60_000_000) ? deltaUs * 1_000 : 0
     session.handleEncodedSample(sampleBuffer, rtpTs90k: rtpTs90k, encodeDurationNs: encodeDurationNs,
-                                tailVision: box.tailVision, sequence: sequence)
+                                tailVision: box.tailVision, sequence: sequence, refinement: refinement)
 }
 
 extension TailRTCSession {
@@ -114,55 +115,6 @@ extension TailRTCSession {
         return (vtProfile, limits)
     }
 
-    private func applyBitrateProperties(
-        _ vtSession: VTCompressionSession,
-        bps: Int,
-        isFixed: Bool = false,
-        isSettle: Bool = false,
-        isKeyFrame: Bool = false,
-        pixels: Int = 0,
-        lowLatency: Bool,
-        dataRateLimitBps: Int? = nil
-    ) {
-        let effectiveBps: Int
-        if isFixed {
-            effectiveBps = bps
-        } else if isSettle && !isKeyFrame {
-            let floorBps: Int
-            if pixels > 2560 * 1440 {
-                floorBps = 5_000_000
-            } else if pixels > 1920 * 1080 {
-                floorBps = 3_500_000
-            } else {
-                floorBps = 2_500_000
-            }
-            let capBps = stateLock.withLock { $0.maxBitrateCapBps }
-            effectiveBps = min(capBps, max(bps, floorBps))
-        } else if isSettle {
-            effectiveBps = bps
-        } else {
-            effectiveBps = Int(Double(bps) * 0.80)
-        }
-        let clamped = max(300_000, effectiveBps)
-        _ = VTSessionSetProperty(
-            vtSession,
-            key: kVTCompressionPropertyKey_AverageBitRate,
-            value: NSNumber(value: clamped)
-        )
-        if !lowLatency {
-            let windowSec = 0.5
-            let burstMultiplier = isSettle ? 2.0 : 1.50
-            let limitBps = max(300_000, dataRateLimitBps ?? clamped)
-            let bytesLimit = max(30_000, Int(Double(limitBps) / 8.0 * burstMultiplier * windowSec))
-            let dataRateLimits: [NSNumber] = [NSNumber(value: bytesLimit), NSNumber(value: windowSec)]
-            _ = VTSessionSetProperty(
-                vtSession,
-                key: kVTCompressionPropertyKey_DataRateLimits,
-                value: dataRateLimits as CFArray
-            )
-        }
-    }
-
     func enqueueTargetBitrate(_ bps: Int) {
         guard bps > 0 else { return }
         let dropped = stateLock.withLock { state -> Bool in
@@ -194,7 +146,7 @@ extension TailRTCSession {
         width: Int32,
         height: Int32,
         color: MediaColor,
-        dynamicQuality: Bool,
+        capability: VideoToolboxCapabilities.Result?,
         limitChanged: inout Bool,
         preferSpeed: Bool = true
     ) -> (session: VTCompressionSession?, oldEncoder: OwnedVTEncoder?, lowLatency: Bool) {
@@ -282,15 +234,8 @@ extension TailRTCSession {
             return (nil, oldEncoder, false)
         }
 
-        if let streamBudget, streamBudget.dataSaver {
-            limitChanged = setBitrateCap(streamBudget.limit(width: width, height: height, fps: targetFps))
-        }
         let initExpectedFps = max(1, targetFps)
-        let (initBps, initCapBps, initFixed) = stateLock.withLock {
-            ($0.targetBitrateBps, $0.maxBitrateCapBps, $0.fixedBenchmarkBitrateBps != nil)
-        }
         let coreProps: [(CFString, CFTypeRef)] = [
-            (kVTCompressionPropertyKey_RealTime, adaptiveHEVC ? kCFBooleanFalse : kCFBooleanTrue),
             (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
             (kVTCompressionPropertyKey_ProfileLevel, color == .hdr10 ? kVTProfileLevel_HEVC_Main10_AutoLevel : profileLevel),
             (kVTCompressionPropertyKey_ColorPrimaries, color.primaries),
@@ -303,20 +248,35 @@ extension TailRTCSession {
         for (key, value) in coreProps {
             _ = VTSessionSetProperty(created, key: key, value: value)
         }
-        if adaptiveHEVC {
-            encBox.tailVision = VideoToolboxTailVision(
-                session: created, width: width, height: height, bitsPerSecond: initBps,
-                fps: initExpectedFps, hdr: color == .hdr10, dynamicQuality: dynamicQuality
-            )
+        let saverCap = streamBudget.flatMap { $0.dataSaver ? $0.limit(width: width, height: height, fps: targetFps) : nil }
+        if let capability, let budget = streamBudget {
+            if capability != .stalled,
+               writeEncoderProperty(created, kVTCompressionPropertyKey_RealTime, kCFBooleanFalse) == noErr {
+                let initBps = stateLock.withLock { min($0.targetBitrateBps, saverCap ?? budget.maximum) }
+                encBox.tailVision = VideoToolboxTailVision(
+                    session: created, width: width, height: height, bitsPerSecond: initBps,
+                    fps: initExpectedFps, hdr: color == .hdr10, dynamicQuality: capability == .dynamicQuality,
+                    writeProperty: writeEncoderProperty
+                )
+            }
+            if encBox.tailVision == nil {
+                encoderFallbackReason = capability == .stalled ? "TailVision probe timed out" : "TailVision setup failed"
+                streamBudget = nil
+                limitChanged = setBitrateCap(budget.maximum)
+            }
         }
+        if streamBudget != nil, let saverCap { limitChanged = setBitrateCap(saverCap) }
         if encBox.tailVision == nil {
-            applyBitrateProperties(
-                created,
-                bps: initBps,
-                isFixed: initFixed,
-                lowLatency: lowLatencyRateControl,
-                dataRateLimitBps: initFixed ? nil : max(initCapBps, 50_000_000)
-            )
+            let (initBps, initCapBps, initFixed) = stateLock.withLock {
+                ($0.targetBitrateBps, $0.maxBitrateCapBps, $0.fixedBenchmarkBitrateBps != nil)
+            }
+            guard writeEncoderProperty(created, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue) == noErr,
+                  applyBitrateProperties(created, bps: initBps, isFixed: initFixed, lowLatency: lowLatencyRateControl,
+                                         dataRateLimitBps: initFixed ? nil : max(initCapBps, 50_000_000)) else {
+                VTCompressionSessionInvalidate(created)
+                encBoxRef.release()
+                return (nil, oldEncoder, false)
+            }
         }
 
         let maxDelayCount = (isHEVC && is4K) ? 1 : 0
@@ -368,13 +328,18 @@ extension TailRTCSession {
         }
     }
 
+    private func encoderCapability(for color: MediaColor) -> VideoToolboxCapabilities.Result? {
+        guard encodeLock.withLock({ isHEVC && streamBudget != nil }) else { return nil }
+        return probeCapabilities(color == .hdr10)
+    }
+
     func prepareVideoEncoder(width: Int, height: Int, color: MediaColor, generation: UInt64) {
-        let dynamicQuality = adaptiveHEVC && VideoToolboxCapabilities.supportsDynamicQuality(hdr: color == .hdr10)
+        let capability = encoderCapability(for: color)
         var limitChanged = false
         encodeLock.withLock {
             guard !isClosed, vtEncoder == nil, videoEncoderGeneration == generation else { return }
             _ = ensureEncoderLocked(width: Int32(width), height: Int32(height), color: color,
-                                    dynamicQuality: dynamicQuality, limitChanged: &limitChanged)
+                                    capability: capability, limitChanged: &limitChanged)
         }
         if limitChanged { applyBitrateLimit() }
     }
@@ -410,12 +375,12 @@ extension TailRTCSession {
         return lastEncoderPtsNs &+ clampedDeltaNs
     }
 
-    func pushVideoFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) -> Bool {
+    func pushVideoFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool, fixedRefinement: Bool = false) -> Bool {
         let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
         guard width > 0, height > 0 else { return false }
         let frameColor = Self.pixelColor(pixelBuffer)
-        let dynamicQuality = adaptiveHEVC && VideoToolboxCapabilities.supportsDynamicQuality(hdr: frameColor == .hdr10)
+        let capability = encoderCapability(for: frameColor)
         var limitChanged = false
 
         var tailVision: VideoToolboxTailVision?
@@ -425,7 +390,7 @@ extension TailRTCSession {
         let (session, oldEncoder, lowLatency, shouldForceKF, vtPtsNs, frameDurationNs, expectedFpsUpdate, settleActive): (VTCompressionSession?, OwnedVTEncoder?, Bool, Bool, Int64, Int64, Int?, Bool) = encodeLock.withLock {
             guard !isClosed else { return (nil, nil, false, false, 0, 0, nil, false) }
             var preferSpeed = vtPrefersSpeed
-            if isHEVC && !adaptiveHEVC {
+            if isHEVC && (streamBudget == nil || capability == .stalled) {
                 if isPostStopSettle {
                     hevcMotionFrames = 0
                     if hevcLastMotionNs > 0, timestampNs - hevcLastMotionNs >= 150_000_000 {
@@ -441,7 +406,7 @@ extension TailRTCSession {
             }
             let modeChanged = isHEVC && vtEncoder != nil && vtPrefersSpeed != preferSpeed
             let (enc, old, isLL) = ensureEncoderLocked(
-                width: width, height: height, color: frameColor, dynamicQuality: dynamicQuality,
+                width: width, height: height, color: frameColor, capability: capability,
                 limitChanged: &limitChanged, preferSpeed: preferSpeed
             )
             let (kf, kfDropped, currentBps): (Bool, Bool, Int) = stateLock.withLock { state in
@@ -560,6 +525,22 @@ extension TailRTCSession {
                 refresh: settleActive, keyframe: shouldForceKF, timestamp: rtpTs90k,
                 sourceNs: UInt64(max(0, timestampNs))
             ) else { return false }
+            if prepared.status != noErr {
+                var capChanged = false
+                let retired = encodeLock.withLock { () -> OwnedVTEncoder? in
+                    guard let encoder = vtEncoder, encoder.session === session, let budget = streamBudget else { return nil }
+                    streamBudget = nil
+                    encoderFallbackReason = "TailVision property update failed"
+                    capChanged = setBitrateCap(budget.maximum)
+                    vtEncoder = nil
+                    return encoder
+                }
+                guard let retired else { return false }
+                VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+                retired.invalidateAndRelease()
+                if capChanged { applyBitrateLimit() }
+                return pushVideoFrame(pixelBuffer, timestampNs: timestampNs, forceKeyFrame: true)
+            }
             submission = prepared
         } else if let newBps {
             applyBitrateProperties(session, bps: newBps, isSettle: settleActive, isKeyFrame: shouldForceKF, pixels: framePixels, lowLatency: lowLatency)
@@ -574,8 +555,10 @@ extension TailRTCSession {
 
         let pts = CMTime(value: vtPtsNs, timescale: 1_000_000_000)
         let frameDuration = CMTime(value: frameDurationNs, timescale: 1_000_000_000)
-        let encodeStartUs = (DispatchTime.now().uptimeNanoseconds / 1_000) & 0x7FFF_FFFF
-        let refconBits = (UInt64(rtpTs90k) << 32) | (encodeStartUs << 1) | (shouldForceKF ? 1 : 0)
+        let encodeStartUs = (DispatchTime.now().uptimeNanoseconds / 1_000) & 0x3FFF_FFFF
+        let refinement = submission?.refinement ?? (fixedRefinement && !shouldForceKF)
+        let flags: UInt64 = (refinement ? 2 : 0) | (shouldForceKF ? 1 : 0)
+        let refconBits = (UInt64(rtpTs90k) << 32) | (encodeStartUs << 2) | flags
         let sequence: UInt64
         if let tailVision, let submission {
             guard tailVision.submit(submission, tag: refconBits) else { return false }
@@ -593,16 +576,18 @@ extension TailRTCSession {
             sourceFrameRefcon: sourceRefcon,
             infoFlagsOut: nil
         )
-        if encStatus != noErr { tailVision?.failed(sequence) }
-        if encStatus != noErr && shouldForceKF {
-            armKeyFrame()
+        guard encStatus == noErr else {
+            tailVision?.failed(sequence)
+            if shouldForceKF { armKeyFrame() }
+            return false
         }
-        return encStatus == noErr
+        tailVision?.drainFirstFrameIfNeeded(session)
+        return true
     }
 
     fileprivate func handleEncodedSample(
         _ sample: CMSampleBuffer, rtpTs90k: UInt32, encodeDurationNs: UInt64,
-        tailVision: VideoToolboxTailVision?, sequence: UInt64
+        tailVision: VideoToolboxTailVision?, sequence: UInt64, refinement: Bool
     ) {
         guard let block = CMSampleBufferGetDataBuffer(sample),
               let format = CMSampleBufferGetFormatDescription(sample) else {
@@ -707,6 +692,7 @@ extension TailRTCSession {
             frame.is_avcc = 1
             frame.rtp_timestamp_90khz = rtpTs90k
             frame.is_keyframe = isKeyframe ? 1 : 0
+            frame.is_refinement = tailVision != nil && refinement ? 1 : 0
             frame.vps = vpsPtr
             frame.vps_len = vpsLen
             frame.sps = spsPtr
@@ -763,6 +749,8 @@ extension TailRTCSession {
                 clearKeyFrameDropCount()
             }
             statsLock.withLock { stats in
+                if tailVision == nil && refinement { stats.fixedRefinements += 1 }
+                if isKeyframe { stats.keyframeFormat = format }
                 if stats.firstFrameUptimeNs == 0 {
                     stats.firstFrameUptimeNs = nowNs
                 }

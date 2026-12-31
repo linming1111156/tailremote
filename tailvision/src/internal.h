@@ -7,6 +7,7 @@
 #include <string.h>
 
 #define TV_HORIZON 0.060
+#define TV_REFRESH_LIMIT 0.20
 #define TV_ERROR_TARGET 1.25
 #define TV_MAX_QUALITY 0.90
 #define TV_STEP 0.01
@@ -58,7 +59,7 @@ typedef struct {
 
 struct tailvision_session {
     tailvision_config config;
-    uint64_t sequence, last_frame_ns, last_source_ns, content_ns;
+    uint64_t refinements, sequence, last_frame_ns, last_source_ns, content_ns;
     double source_interval;
     tv_feedback feedback;
     tv_actuator actuator;

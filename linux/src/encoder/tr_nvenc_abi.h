@@ -28,7 +28,8 @@ typedef struct CUmod_st *CUmodule;
 typedef struct CUfunc_st *CUfunction;
 typedef uint64_t CUdeviceptr;
 
-#define CUDA_SUCCESS 0
+#define CUDA_SUCCESS         0
+#define CUDA_ERROR_NO_DEVICE 100
 
 typedef enum {
     CU_MEMORYTYPE_HOST    = 0x01,

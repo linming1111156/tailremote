@@ -269,6 +269,21 @@ static inline void tr_capture_fit_size(uint32_t width, uint32_t height, int fps,
     *out_h = h;
 }
 
+static inline bool tr_capture_mode_needs_reconnect(uint32_t old_w, uint32_t old_h,
+                                                   uint32_t w, uint32_t h, int fps,
+                                                   const tr_capture_limits_t *limits,
+                                                   uint32_t max_w, uint32_t max_h) {
+    if ((uint64_t)w * h <= (uint64_t)old_w * old_h) return false;
+    const uint32_t capture_dimension = limits->block_size == 16 ? 4096u : 8192u;
+    const tr_capture_limits_t unrestricted = {1, INT64_MAX, INT64_MAX, capture_dimension};
+    uint32_t target_w, target_h;
+    tr_capture_fit_size(w, h, fps, &unrestricted, max_w, max_h, &target_w, &target_h);
+    int64_t budget = limits->max_blocks_per_second / (fps > 0 ? fps : 1);
+    if (budget > limits->max_blocks_per_frame) budget = limits->max_blocks_per_frame;
+    return !tr_capture_fit_check(target_w, target_h, limits->max_dimension, limits->max_dimension,
+                                 limits->block_size, budget);
+}
+
 #ifdef __cplusplus
 }
 #endif

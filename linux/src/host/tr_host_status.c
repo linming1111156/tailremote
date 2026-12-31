@@ -84,7 +84,7 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
 
     tr_jb_kv_arr_begin(&jb, "displays");
     for (int i = 0; i < disp_count; ++i) {
-        tr_host_write_display_json(&jb, &displays[i], display_hdr[i], backend);
+        tr_host_write_display_json(&jb, &displays[i], display_hdr[i], backend, false);
     }
     tr_jb_arr_end(&jb);
 
@@ -111,6 +111,9 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
         if (s->rtc) tailrtc_get_stats(s->rtc, &rstats);
 
         pthread_mutex_lock(&s->media_mu);
+        char display_id[sizeof(s->display_id)];
+        memcpy(display_id, s->display_id, sizeof(display_id));
+        uint32_t target = rstats.target_bitrate_bps ? rstats.target_bitrate_bps : s->target_bitrate_bps;
         uint32_t frame_w = s->frame_width;
         uint32_t frame_h = s->frame_height;
         char backend[sizeof(s->backend)];
@@ -119,6 +122,22 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
 
         tr_jb_obj_begin(&jb);
         tr_jb_kv_str(&jb, "id", s->id);
+        tr_jb_kv_str(&jb, "displayId", display_id);
+        for (int j = 0; j < disp_count; ++j) {
+            if (strcmp(displays[j].id, display_id)) continue;
+            tr_jb_kv_int(&jb, "sourceWidth", displays[j].width);
+            tr_jb_kv_int(&jb, "sourceHeight", displays[j].height);
+            break;
+        }
+        if (rstats.negotiated_video_pt) {
+            tr_jb_kv_str(&jb, "codec", rstats.negotiated_codec == TAILRTC_CODEC_H265 ? "H265" : "H264");
+            if (rstats.negotiated_fmtp[0]) tr_jb_kv_str(&jb, "codecParameters", rstats.negotiated_fmtp);
+        }
+        if (target) tr_jb_kv_uint(&jb, "targetBitrateBps", target);
+        if (backend[0]) {
+            tr_jb_kv_str(&jb, "tailVisionMode", s->budget.data_saver ? "bitrate" : "passthrough");
+            if (!host->tailvision) tr_jb_kv_str(&jb, "fallbackReason", "disabled");
+        }
         tr_jb_kv_str(&jb, "clientIp", s->direct ? s->peer_ip : s->owner);
         tr_jb_kv_bool(&jb, "direct", s->direct);
         tr_jb_kv_str(&jb, "connectionState", rstats.connected ? "connected" : "connecting");

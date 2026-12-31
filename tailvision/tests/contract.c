@@ -80,6 +80,30 @@ static void sessions(tailvision_control control) {
     tailvision_destroy(other);
 }
 
+static void refresh_progress(void) {
+    tailvision_config cfg = { .stream_id = 1, .width = 1920, .height = 1200,
+                              .bits_per_second = 4000000, .fps = 60, .control = TAILVISION_BITRATE };
+    tailvision_session *s = tailvision_create(&cfg);
+    CHECK(s);
+    tailvision_frame f = { .time_ns = 1000000000, .fps = cfg.fps, .bits_per_second = cfg.bits_per_second,
+                           .content = { .available = true, .luma_span = 1 } };
+    tailvision_result r = { .sent = true, .bytes = 1000, .has_error = true };
+    const double errors[] = {3.01, 3, 3};
+    for (unsigned i = 0; i < 3; ++i) {
+        tailvision_decision d;
+        CHECK(tailvision_decide(s, &f, &d));
+        CHECK(tailvision_submit(s, d.ticket, true, 0, 0));
+        r.time_ns = f.time_ns + 8000000;
+        r.rms_error = errors[i];
+        CHECK(tailvision_complete(s, d.ticket, &r));
+        double wait;
+        CHECK(tailvision_next_refresh(s, r.time_ns, &wait) == (i < 2));
+        f.time_ns = r.time_ns + (uint64_t)ceil(wait * 1e9);
+        f.refresh = true;
+    }
+    tailvision_destroy(s);
+}
+
 static void planes(void) {
     uint8_t bytes[19] = {0};
     tailvision_analyzer *a = tailvision_analyzer_create();
@@ -158,6 +182,7 @@ int main(void) {
     limits();
     sessions(TAILVISION_QUALITY);
     sessions(TAILVISION_BITRATE);
+    refresh_progress();
     planes();
     return 0;
 }

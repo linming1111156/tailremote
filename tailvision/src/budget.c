@@ -1,5 +1,7 @@
 #include "internal.h"
 
+#define TV_RATE_REFRESH_PERIOD 0.10
+
 uint32_t tailvision_bitrate_limit(bool data_saver, uint32_t width, uint32_t height,
                                    uint16_t fps, uint32_t maximum_bps) {
     if (!data_saver) return maximum_bps;
@@ -35,7 +37,9 @@ bool tv_rate_budget(tailvision_session *s, const tailvision_frame *f,
     double load = pressure(q, period);
     double price = f->refresh ? q->refinement / q->initial_price : 1;
     double duration = period;
-    if (f->refresh && q->small_update && !f->keyframe) {
+    if (f->refresh && !f->keyframe && q->has_error && q->error > TV_ERROR_TARGET) {
+        duration = tv_max(period, tv_min(tv_seconds(f->time_ns, s->last_frame_ns), TV_RATE_REFRESH_PERIOD));
+    } else if (f->refresh && q->small_update && !f->keyframe) {
         double elapsed = tv_seconds(f->time_ns, s->last_frame_ns);
         double credit = tv_max(0, period - q->last_bytes / q->rate);
         duration = tv_max(period, tv_min(period + credit, tv_min(elapsed, TV_HORIZON)));
@@ -71,43 +75,52 @@ static double quantum_seconds(const tailvision_session *s) {
     double quality = s->actuator.quality;
     double next = (floor(quality / step + 0.5) + 1) * step;
     if (next > tv_min(TV_MAX_QUALITY, q->ceiling) + 1e-9) return 1;
-    double gain = tv_max(q->refinement, q->initial_price * 0.5) * reserve_factor(q, true);
+    double gain = tv_max(q->refinement, q->initial_price * 0.5);
     double from = quality * quality, to = next * next;
     return gain * (to - from) * (to + from) / q->rate;
 }
 
-bool tailvision_next_refresh(const tailvision_session *s, uint64_t now, double *seconds) {
-    if (!seconds) return false;
+const char *tailvision_refresh_status(const tailvision_session *s, uint64_t now, double *seconds) {
+    if (!seconds) return "unavailable";
     *seconds = 0;
     if (!s || s->awaiting_submit || !s->sequence || s->sequence == UINT64_MAX ||
         s->finished || now < s->last_frame_ns)
-        return false;
+        return "inactive";
     const tv_feedback *q = &s->feedback;
     double age = tv_seconds(now, s->content_ns);
-    if (age >= 1 || q->rate == 0) return false;
+    if (q->rate == 0) return "window-ended";
+    bool quality = s->config.control == TAILVISION_QUALITY;
+    double deadline = 1;
+    if (q->has_error) deadline = quality ? tv_clip(q->initial_price / q->rate, 1, 5) : 2;
+    if (age >= deadline) return "window-ended";
     double elapsed = tv_seconds(now, s->last_frame_ns);
     double work = tv_max(s->actuator.stable_time, s->actuator.changing_time);
     double quiet = s->period + tv_max(s->period, work);
     double invested = tv_seconds(s->last_frame_ns, s->content_ns);
     double relative = q->has_error ? tv_max(1, q->error / TV_ERROR_TARGET) : 1;
-    quiet += invested / relative;
+    quiet += tv_min(invested, TV_HORIZON) / relative;
+    if (!quality && relative > 1) quiet = tv_max(quiet, TV_RATE_REFRESH_PERIOD);
     double wait = tv_max(0, quiet - elapsed);
     if (q->pending) {
         if (wait == 0) wait = s->period;
     } else {
-        bool quality = s->config.control == TAILVISION_QUALITY;
-        if (q->stalled || resolved(s)) return false;
+        if (q->stalled) return "no-improvement";
+        if (resolved(s)) return "resolved";
         double service = q->debt / q->rate - tv_seconds(now, q->last_ns);
         wait = tv_max(wait, service);
         if (quality) {
             double cost = quantum_seconds(s);
-            if (cost > TV_HORIZON) return false;
-            wait = tv_max(wait, cost - elapsed);
+            if (cost > TV_REFRESH_LIMIT) return "budget";
+            wait = tv_max(wait, tv_min(cost, TV_HORIZON) - elapsed);
         }
     }
-    if (age + wait >= 1) return false;
+    if (age + wait >= deadline) return "window-ended";
     *seconds = wait;
-    return true;
+    return NULL;
+}
+
+bool tailvision_next_refresh(const tailvision_session *s, uint64_t now, double *seconds) {
+    return tailvision_refresh_status(s, now, seconds) == NULL;
 }
 
 bool tv_quality_budget(const tailvision_session *s, const tailvision_frame *f,
@@ -130,16 +143,20 @@ bool tv_quality_budget(const tailvision_session *s, const tailvision_frame *f,
     double motion = tv_min(1, c.moved * c.moved + tv_max(0, 1 - elapsed / TV_HORIZON) * (1 - c.moved));
     double frames = 1 + (b->rolling ? motion : 0) * tv_max(0, TV_HORIZON / period - 1);
     double horizon = TV_HORIZON * 0.65;
-    if (f->refresh && !b->full) {
-        double minimum = quantum_seconds(s);
-        if (minimum > TV_HORIZON) return false;
+    double minimum = 0;
+    if (!first && f->keyframe && b->unchanged && !q->pending && q->debt == 0) {
+        double idle = tv_min(1, elapsed);
+        if (idle * q->rate >= q->initial_price * 0.5) horizon = tv_min(idle, 0.85);
+    } else if (f->refresh && !b->full) {
+        minimum = quantum_seconds(s);
+        if (minimum > TV_REFRESH_LIMIT) return false;
+        minimum *= reserve_factor(q, true);
         if (q->has_error) {
             double fraction = q->error / (q->error + TV_ERROR_TARGET);
             horizon = tv_min(elapsed, TV_HORIZON) * fraction;
         }
-        horizon = tv_max(horizon, minimum);
     }
-    double fresh = tv_min(horizon, elapsed);
+    double fresh = tv_max(minimum, tv_min(horizon, elapsed));
     double demand = tv_max(period, b->rolling ? fresh * (1 - motion) : fresh);
     double duration = tv_max(frames * demand, (b->rolling ? 1 - motion : 1) * TV_HORIZON * sqrt(replaced));
 
@@ -158,7 +175,7 @@ bool tv_quality_budget(const tailvision_session *s, const tailvision_frame *f,
     b->current_seconds = (b->overhead + frame_price * quality * quality) / q->rate;
     double cost = frame_price * frames;
     double forecast = b->allowance / tv_max(1, cost);
-    double available = tv_min(b->allowance, q->rate * tv_max(0, TV_HORIZON - b->pressure));
+    double available = tv_min(b->allowance, q->rate * tv_max(minimum, TV_HORIZON - b->pressure));
     double gain = b->refinement * reserve_factor(q, f->refresh);
     double paid = available + quality * quality * (gain * quality * quality);
     double reachable = 2 * paid / tv_max(1, cost + sqrt(cost * cost + 4 * gain * paid));

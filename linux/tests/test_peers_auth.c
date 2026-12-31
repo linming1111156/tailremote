@@ -65,8 +65,8 @@ tr_portal_vdisp_caps_t tr_portal_detect_vdisp_caps(void) {
     return c;
 }
 bool tr_panel_autostart_is_enabled(void) { return false; }
-void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d, bool hdr, tr_capture_backend_t backend) {
-    (void)jb; (void)d; (void)hdr; (void)backend;
+void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d, bool hdr, tr_capture_backend_t backend, bool reconnect) {
+    (void)jb; (void)d; (void)hdr; (void)backend; (void)reconnect;
 }
 void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out) {
     (void)rtc;
@@ -90,7 +90,8 @@ void tr_host_handle_session_routes(tr_host_t *h, tailhttp_conn_t *c, const tailh
     (void)h; (void)r; (void)d;
     tailhttp_send_error(c, 404, "stub", NULL, false);
 }
-void tr_host_handle_displays(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r) {
+void tr_host_handle_displays(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool direct) {
+    (void)direct;
     (void)h; (void)r;
     tailhttp_send_error(c, 404, "stub", NULL, false);
 }

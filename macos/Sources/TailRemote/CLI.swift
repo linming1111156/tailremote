@@ -668,9 +668,17 @@ enum TailRemoteCLI {
         let isDirect = boolVal(session, "direct")
 
         var meta = ""
-        if width > 0 && height > 0 { appendMeta(&meta, dims(width, height)) }
+        if let display = str(session, "displayId") { appendMeta(&meta, "display=" + display) }
+        if width > 0 && height > 0 {
+            let sw = intVal(session, "sourceWidth"), sh = intVal(session, "sourceHeight")
+            appendMeta(&meta, (sw > 0 && sh > 0 ? dims(sw, sh) + " -> " : "") + dims(width, height))
+        }
+        for key in ["codec", "codecProfile", "codecLevel", "codecParameters", "tailVisionMode", "fallbackReason", "targetBitrateBps", "outputBitrateBps", "encoderBitrateBps", "quality", "settleRefinements", "settleStopReason"] {
+            if let value = session[key] { appendMeta(&meta, key + "=" + String(describing: value)) }
+        }
         if fps > 0 { appendMeta(&meta, String(fps) + "fps") }
         if let enc = str(session, "encoder") ?? str(session, "codec") { appendMeta(&meta, enc) }
+        if let reason = str(session, "encoderFallbackReason") { appendMeta(&meta, reason) }
         if let saver = session["dataSaver"] as? Bool { appendMeta(&meta, saver ? "Data Saver" : "Maxxing") }
         if let path = str(session, "networkPath") { appendMeta(&meta, path) }
         else if isDirect { appendMetaC(&meta, "direct") }

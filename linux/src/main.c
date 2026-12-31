@@ -451,12 +451,33 @@ static int cmd_status(int argc, char **argv) {
                 }
             }
 
-            char meta[384];
+            char meta[640];
             meta[0] = '\0';
             size_t mlen = 0;
-            char tmp[64];
+            char tmp[96];
+            const char *display = tr_jv_str(tr_jv_get(s, "displayId"), "");
+            if (*display) {
+                snprintf(tmp, sizeof(tmp), "display=%s", display);
+                append_meta(meta, sizeof(meta), &mlen, tmp);
+            }
+            const char *keys[] = {"codec", "codecParameters", "tailVisionMode", "fallbackReason"};
+            for (size_t k = 0; k < sizeof(keys) / sizeof(*keys); ++k) {
+                const char *value = tr_jv_str(tr_jv_get(s, keys[k]), "");
+                if (*value) {
+                    char field[160];
+                    snprintf(field, sizeof(field), "%s=%s", keys[k], value);
+                    append_meta(meta, sizeof(meta), &mlen, field);
+                }
+            }
+            long long target = tr_jv_i64(tr_jv_get(s, "targetBitrateBps"), 0);
+            if (target) {
+                snprintf(tmp, sizeof(tmp), "%lld bps", target);
+                append_meta(meta, sizeof(meta), &mlen, tmp);
+            }
             if (w > 0 && h > 0) {
-                snprintf(tmp, sizeof(tmp), "%lldx%lld", (long long)w, (long long)h);
+                long long sw = tr_jv_i64(tr_jv_get(s, "sourceWidth"), 0), sh = tr_jv_i64(tr_jv_get(s, "sourceHeight"), 0);
+                if (sw && sh) snprintf(tmp, sizeof(tmp), "%lldx%lld -> %lldx%lld", sw, sh, (long long)w, (long long)h);
+                else snprintf(tmp, sizeof(tmp), "%lldx%lld", (long long)w, (long long)h);
                 append_meta(meta, sizeof(meta), &mlen, tmp);
             }
             if (fps > 0) {

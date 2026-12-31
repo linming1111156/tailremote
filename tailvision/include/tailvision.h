@@ -95,6 +95,8 @@ bool tailvision_complete(tailvision_session *session, tailvision_ticket ticket,
 /* Ask after a submission and again on wake, using the monotonic frame clock.
  * False ends optional refinement. On success, wait the returned seconds.
  * Zero means the current picture can be resubmitted as a refresh now. */
+uint64_t tailvision_refinements(const tailvision_session *session);
+const char *tailvision_refresh_status(const tailvision_session *session, uint64_t now_ns, double *seconds);
 bool tailvision_next_refresh(const tailvision_session *session, uint64_t now_ns, double *seconds);
 
 /* Optional, serialized on the capture thread. Input is a readable NV12 or

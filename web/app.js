@@ -843,6 +843,7 @@ function startViewer() {
     refreshHud: overlay.refreshHud,
     onDataSaverDisabled: syncViewerRefresh,
     subscribeRtcStats: overlay.subscribeRtcStats,
+    copyQuality: overlay.copyQuality,
     getLatestRtcStats: overlay.getLatestRtcStats,
     scheduleHide,
     clearHideTimer: () => clearTimeout(hideTimer),

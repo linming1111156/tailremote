@@ -229,7 +229,6 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             const int height = sess.i32("height", 0);
             const int fps = static_cast<int>(std::lround(sess.num("fps", 0.0)));
             const std::string encoder = sess.str("encoder");
-            const std::string codec = sess.str("codec");
             const std::string capture = sess.str("capture");
             const std::string colorConvert = sess.str("colorConvert");
             const std::string networkPath = sess.str("networkPath");
@@ -240,16 +239,26 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             const int64_t framesEncoded = sess.i64("framesEncoded", 0);
 
             std::vector<std::string> meta;
+            const auto display = sess.str("displayId");
+            if (!display.empty()) meta.push_back("display=" + display);
+            for (auto key : {"codec", "codecParameters", "tailVisionMode", "fallbackReason"}) {
+                const auto value = sess.str(key);
+                if (!value.empty()) meta.push_back(std::string(key) + "=" + value);
+            }
+            const int target = sess.i32("targetBitrateBps", 0);
+            if (target > 0) meta.push_back("targetBitrateBps=" + std::to_string(target));
+            const int applied = sess.i32("encoderBitrateBps", 0);
+            if (applied > 0) meta.push_back("encoderBitrateBps=" + std::to_string(applied));
             if (width > 0 && height > 0) {
-                meta.push_back(std::to_string(width) + "x" + std::to_string(height));
+                const int sw = sess.i32("sourceWidth", 0), sh = sess.i32("sourceHeight", 0);
+                const auto source = sw && sh ? std::to_string(sw) + "x" + std::to_string(sh) + " -> " : "";
+                meta.push_back(source + std::to_string(width) + "x" + std::to_string(height));
             }
             if (fps > 0) {
                 meta.push_back(std::to_string(fps) + "fps");
             }
             if (!encoder.empty()) {
                 meta.push_back(encoder);
-            } else if (!codec.empty()) {
-                meta.push_back(codec);
             }
             if (!capture.empty()) {
                 meta.push_back(capture);

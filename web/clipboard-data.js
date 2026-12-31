@@ -117,6 +117,18 @@ export function copyTextViaExecCommand(text) {
   return ok;
 }
 
+export async function copyPendingText(text) {
+  if (navigator.clipboard?.write && typeof ClipboardItem === 'function') {
+    try {
+      const blob = text.then(value => new Blob([value], { type: 'text/plain' }));
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+      return true;
+    } catch {}
+  }
+  const value = await text.catch(() => null);
+  return value != null && copyTextToClipboard(value);
+}
+
 export async function copyTextToClipboard(text) {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {

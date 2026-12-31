@@ -189,7 +189,7 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
         return;
     }
 
-    refill_pacer_tokens(rtc, NULL, NULL, NULL);
+    refill_pacer_tokens(rtc, false, NULL, NULL, NULL);
 
     int congested = (rtc->bwe.bw_state == TAILRTC_BW_OVERUSE ||
                      rtc->bwe.rate_state == 2 ||
@@ -553,7 +553,9 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
     double pacing_bps = 2500000.0;
     double max_burst_bytes = 65536.0;
     double max_debt_bytes = 16384.0;
-    int limited = refill_pacer_tokens(rtc, &pacing_bps, &max_burst_bytes, &max_debt_bytes);
+    slot = tailrtc_slab_peek_slot(&rtc->tx_slab, &idx);
+    bool refinement = slot && tailrtc_slab_refining(&rtc->tx_slab, idx);
+    int limited = refill_pacer_tokens(rtc, refinement, &pacing_bps, &max_burst_bytes, &max_debt_bytes);
     uint64_t now_us = tailrtc_now_us();
     int in_overuse = (rtc->bwe.bw_state == TAILRTC_BW_OVERUSE || rtc->bwe.rate_state == 2);
     if (is_path_actively_impaired(rtc)) {
@@ -566,7 +568,12 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
     uint64_t sent_pkts = 0;
     uint64_t sent_bytes = 0;
 
-    while ((slot = tailrtc_slab_peek_slot(&rtc->tx_slab, &idx)) != NULL) {
+    for (; slot; slot = tailrtc_slab_peek_slot(&rtc->tx_slab, &idx)) {
+        bool refining = tailrtc_slab_refining(&rtc->tx_slab, idx);
+        if (refinement != refining) {
+            refinement = refining;
+            limited = refill_pacer_tokens(rtc, refinement, &pacing_bps, &max_burst_bytes, &max_debt_bytes);
+        }
         if (rtc->pacer_tokens_bytes < 0.0) {
             if (rtc->tx_mid_frame &&
                 (slot->len < 12u || rtp_header_ts(slot->data) != rtc->tx_mid_frame_ts)) {

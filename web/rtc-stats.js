@@ -1,3 +1,5 @@
+import { api } from './api.js';
+
 export function findSelectedCandidatePair(stats) {
   if (!stats) return null;
   let selectedPairId = null;
@@ -83,4 +85,57 @@ export async function readInboundVideoDiag(pc, onStats) {
     }
   } catch {}
   return null;
+}
+
+export function viewerQualityFields(report, previous, video, dpr) {
+  const fields = {};
+  const { width, height } = video.getBoundingClientRect();
+  fields.cssSize = width.toFixed(1) + 'x' + height.toFixed(1);
+  fields.dpr = dpr;
+  if (video.videoWidth && video.videoHeight) {
+    fields.decodedSize = video.videoWidth + 'x' + video.videoHeight;
+    fields.effectiveScale = +(dpr * Math.min(width / video.videoWidth, height / video.videoHeight)).toFixed(3);
+  }
+  if (!report) return fields;
+  for (const r of report.values()) {
+    if (r.type !== 'inbound-rtp' || (r.kind || r.mediaType) !== 'video') continue;
+    const codec = report.get(r.codecId);
+    fields.viewerCodec = codec?.mimeType;
+    fields.viewerCodecParameters = codec?.sdpFmtpLine;
+    for (const key of ['packetsLost', 'packetsReceived', 'pliCount', 'nackCount', 'keyFramesDecoded']) {
+      fields[key] = r[key];
+    }
+    const prev = previous?.get(r.id);
+    if (prev && prev.ssrc === r.ssrc && r.timestamp > prev.timestamp) {
+      const bytes = r.bytesReceived - prev.bytesReceived;
+      if (bytes >= 0) fields.receiveBitrateBps = Math.round(bytes * 8000 / (r.timestamp - prev.timestamp));
+      const frames = r.framesDecoded - prev.framesDecoded;
+      const qp = r.qpSum - prev.qpSum;
+      if (frames > 0 && qp >= 0) fields.averageQp = +(qp / frames).toFixed(2);
+    }
+    break;
+  }
+  return fields;
+}
+
+function qualitySummary(row, viewer) {
+  const hostKeys = ['displayId', 'sourceWidth', 'sourceHeight', 'width', 'height', 'codec',
+    'codecProfile', 'codecLevel', 'codecParameters', 'targetBitrateBps', 'outputBitrateBps', 'encoderBitrateBps', 'quality',
+    'tailVisionMode', 'fallbackReason', 'settleRefinements', 'settleStopReason', 'encoder'];
+  const fields = Object.fromEntries(hostKeys.map(key => [key, row?.[key]]));
+  return Object.entries({ ...fields, ...viewer }).filter(([, value]) => value != null)
+    .map(([key, value]) => key + '=' + value).join(', ');
+}
+
+export async function readQualitySummary(current, recent, video) {
+  const statusRequest = api('/api/status').catch(() => null);
+  let previous = recent?.previous ?? recent?.report;
+  if (!previous) {
+    previous = await current.pc.getStats().catch(() => null);
+    if (previous) await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  const report = await current.pc.getStats().catch(() => null);
+  const viewer = viewerQualityFields(report, previous, video, window.devicePixelRatio);
+  const row = (await statusRequest)?.sessions?.find(s => s.id === current.id);
+  return qualitySummary(row, viewer);
 }

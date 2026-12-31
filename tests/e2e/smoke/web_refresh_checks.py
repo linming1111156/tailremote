@@ -597,6 +597,21 @@ def _check_display_switch_and_native_chrome(
                 raise RuntimeError(f"Native Chrome post-visibility state invalid: {after_vis!r}")
             if len(offer_requests) != offers_before_vis:
                 raise RuntimeError("Native Chrome tab hide/show unexpectedly reconnected")
+            status_state["sessions"] = [{"id": "smoke-1", "displayId": "hz-native", "tailVisionMode": "bitrate",
+                                         "sourceWidth": 4096, "sourceHeight": 2304, "targetBitrateBps": 6000000}]
+            cdp.call("Browser.grantPermissions", {"origin": url.rstrip("/"), "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"]})
+            cdp.evaluate("document.querySelector('#qualityButton').click()", session)
+            if "Copy for AI" in cdp.evaluate("document.querySelector('#panel').innerText", session):
+                raise RuntimeError("Copy for AI visible with Advanced closed")
+            cdp.evaluate("document.querySelector('#panel summary').click()", session)
+            cdp.evaluate("[...document.querySelectorAll('#panel details button')].find(b => b.textContent === 'Copy for AI').click()", session, user_gesture=True)
+            _wait_until(lambda: cdp.evaluate("navigator.clipboard.readText()", session).startswith("TailRemote stream quality"),
+                        "Connected diagnostics did not reach the clipboard")
+            copied = cdp.evaluate("navigator.clipboard.readText()", session)
+            for field in ["displayId=hz-native", "decodedSize=320x180", "dpr=", "effectiveScale=", "viewerCodec=video/H264",
+                          "sourceWidth=4096", "tailVisionMode=bitrate", "receiveBitrateBps=", "targetBitrateBps=6000000"]:
+                if field not in copied:
+                    raise RuntimeError(f"Missing {field} in connected diagnostics: {copied}")
             assert_no_browser_errors(diag, "native-chrome-refresh")
         finally:
             if bg_target:

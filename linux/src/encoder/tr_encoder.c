@@ -18,6 +18,7 @@ extern int tr_nvenc_set_bitrate(void *ctx, uint32_t bitrate_bps);
 extern const char *tr_nvenc_backend_name(const void *ctx);
 extern void tr_nvenc_destroy(void *ctx);
 extern bool tr_nvenc_supports_hevc(void);
+extern bool tr_nvenc_supports_codec(tr_codec_t codec);
 extern bool tr_nvenc_probe(bool *has_h264, bool *has_hevc);
 
 #ifdef TAILREMOTE_HAS_VAAPI
@@ -28,6 +29,7 @@ extern int tr_vaapi_set_bitrate(void *ctx, uint32_t bitrate_bps);
 extern const char *tr_vaapi_backend_name(const void *ctx);
 extern void tr_vaapi_destroy(void *ctx);
 extern bool tr_vaapi_supports_hevc(void);
+extern bool tr_vaapi_supports_dmabuf(tr_codec_t codec, bool hdr);
 extern bool tr_vaapi_probe(bool *has_h264, bool *has_hevc, char *vendor_out, size_t vendor_cap);
 #endif
 
@@ -242,6 +244,20 @@ static void probe_hdr10(void) {
 bool tr_encoder_supports_hdr10(void) {
     pthread_once(&hdr_probe_once, probe_hdr10);
     return hdr10_supported;
+}
+
+bool tr_encoder_supports_dmabuf(tr_codec_t codec, bool hdr) {
+    if (hdr && codec != TR_CODEC_HEVC) {
+        return false;
+    }
+    if (tr_nvenc_supports_codec(codec)) {
+        return false;
+    }
+#ifdef TAILREMOTE_HAS_VAAPI
+    return tr_vaapi_supports_dmabuf(codec, hdr);
+#else
+    return false;
+#endif
 }
 
 void tr_encoder_probe(tr_encoder_probe_t *out) {

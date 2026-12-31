@@ -36,6 +36,7 @@ typedef struct tailrtc_video_frame_s {
     int is_avcc; /* 1 = 4-byte BE length-prefixed (AVCC/HVCC), 0 = Annex B */
     uint32_t rtp_timestamp_90khz;
     int is_keyframe;
+    int is_refinement;
     const uint8_t *vps;
     size_t vps_len;
     const uint8_t *sps;

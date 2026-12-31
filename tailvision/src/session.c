@@ -154,3 +154,7 @@ bool tailvision_complete(tailvision_session *s, tailvision_ticket t, const tailv
     tv_observe(s, &s->predictions[index], result);
     return true;
 }
+
+uint64_t tailvision_refinements(const tailvision_session *s) {
+    return s->refinements;
+}

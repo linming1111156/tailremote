@@ -1,8 +1,8 @@
 import { api, readStorage, removeStorage, writeStorage } from './api.js';
-import { copyTextToClipboard } from './clipboard-data.js';
+import { copyPendingText, copyTextToClipboard } from './clipboard-data.js';
 import { getLanguage, localizeError, t } from './i18n.js';
 import { formatNetworkPath, initConnectionAuth } from './panels.js';
-import { findSelectedCandidatePair } from './rtc-stats.js';
+import { findSelectedCandidatePair, readQualitySummary } from './rtc-stats.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -246,7 +246,6 @@ export function initOverlay({
     })();
     return hostCauseProbeInFlight;
   };
-
   const clearCompletedUpdateVersion = () => {
     completedUpdateVersion = null;
   };
@@ -256,10 +255,9 @@ export function initOverlay({
     return () => statsListeners.delete(listener);
   };
 
-  const getLatestRtcStats = (targetSession) =>
-    latestStats && latestStats.session === targetSession && performance.now() - latestStats.at < 2000
-      ? latestStats.report
-      : null;
+  const recentStats = session =>
+    latestStats?.session === session && performance.now() - latestStats.at < 2000 ? latestStats : null;
+  const getLatestRtcStats = session => recentStats(session)?.report ?? null;
 
   const notifyStats = (targetSession, report, error) => {
     for (const listener of statsListeners) {
@@ -450,7 +448,7 @@ export function initOverlay({
       try {
         const report = await curSession.pc.getStats();
         if (generation !== hudGeneration || curSession !== getCurrent()) return;
-        latestStats = { session: curSession, report, at: performance.now() };
+        latestStats = { session: curSession, report, previous: latestStats?.session === curSession ? latestStats.report : null, at: performance.now() };
         recordRtcStats?.(report, curSession.pc);
         notifyStats(curSession, report, null);
         let videoIn, codec;
@@ -562,13 +560,14 @@ export function initOverlay({
       `ice=${session?.pc?.iceConnectionState || ice}`,
       `conn=${session?.pc?.connectionState || conn}`,
     ];
-    if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.dataSaver ? 'dataSaver' : 'auto'}`);
+    if (prefs) statusParts.push(`codecPreference=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.dataSaver ? 'dataSaver' : 'auto'}`);
     if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
     if (host?.virtualDisplayDriverDisabled) statusParts.push('vdd=disabled');
     if (diag.hostErrorCode) statusParts.push(`hostCause=${diag.hostErrorCode}`);
     if (diag.hostError) statusParts.push(`hostError=${diag.hostError}`);
     if (rtcStats) statusParts.push(rtcStats);
     const status = redactToken(statusParts.join(', '));
+    if (diag.connected) return `TailRemote stream quality (https://tailremote.com/SKILL.md)\nPlatform: ${platform}\nVersion: ${version}\nStatus: ${status}`;
     if (isZh) {
       return `参考 https://tailremote.com/SKILL.md 排查以下问题：\n平台: ${platform}\n版本: ${version}\n场景: ${ctx}\n错误: ${err}\n状态: ${status}`;
     }
@@ -770,6 +769,12 @@ export function initOverlay({
   });
 
   return {
+    copyQuality(current) {
+      return copyPendingText(readQualitySummary(current, recentStats(current), $('screen')).then(summary => {
+        if (current !== getCurrent()) throw new Error('Session changed');
+        return buildAIPrompt({ connected: true }, summary);
+      }));
+    },
     get hostUpdating() {
       return hostUpdating;
     },
