@@ -9,14 +9,18 @@
 #define PAYLOAD_RES_ID 201
 
 /* Minimal CRT-free memory helpers */
+#ifdef _MSC_VER
 #pragma function(memset)
+#endif
 void *memset(void *dst, int val, size_t len) {
     unsigned char *p = (unsigned char *)dst;
     while (len--) *p++ = (unsigned char)val;
     return dst;
 }
 
+#ifdef _MSC_VER
 #pragma function(memcpy)
+#endif
 void *memcpy(void *dst, const void *src, size_t len) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
@@ -30,56 +34,74 @@ static size_t wlen(const wchar_t *s) {
     return n;
 }
 
-static int wcat_checked(wchar_t *dst, size_t cap, const wchar_t *src) {
-    size_t d = wlen(dst);
-    size_t i = 0;
-    while (src[i]) {
-        if (d + 1 >= cap) return 0;
-        dst[d++] = src[i++];
-    }
-    dst[d] = 0;
-    return 1;
-}
-
 static int wcat_quoted(wchar_t *dst, size_t cap, const wchar_t *arg) {
-    size_t d = wlen(dst);
-    if (d + 1 >= cap) return 0;
+    if (!dst || !arg || cap == 0u) return 0;
+    size_t d = 0u;
+    while (d < cap && dst[d]) ++d;
+    if (d >= cap) return 0;
+    size_t start = d;
+    if (d + 1u >= cap) return 0;
     dst[d++] = L'"';
-    for (size_t i = 0; arg[i]; ++i) {
-        size_t bs = 0;
+    for (size_t i = 0u; arg[i]; ++i) {
+        size_t bs = 0u;
         while (arg[i] == L'\\') {
             ++bs;
             ++i;
         }
         if (arg[i] == 0) {
-            for (size_t k = 0; k < bs * 2; ++k) {
-                if (d + 1 >= cap) return 0;
+            for (size_t k = 0u; k < bs; ++k) {
+                if (d + 2u >= cap) {
+                    dst[start] = 0;
+                    return 0;
+                }
+                dst[d++] = L'\\';
                 dst[d++] = L'\\';
             }
             break;
         } else if (arg[i] == L'"') {
-            for (size_t k = 0; k < bs * 2 + 1; ++k) {
-                if (d + 1 >= cap) return 0;
+            for (size_t k = 0u; k < bs; ++k) {
+                if (d + 2u >= cap) {
+                    dst[start] = 0;
+                    return 0;
+                }
+                dst[d++] = L'\\';
                 dst[d++] = L'\\';
             }
-            if (d + 1 >= cap) return 0;
+            if (d + 2u >= cap) {
+                dst[start] = 0;
+                return 0;
+            }
+            dst[d++] = L'\\';
             dst[d++] = L'"';
         } else {
-            for (size_t k = 0; k < bs; ++k) {
-                if (d + 1 >= cap) return 0;
+            for (size_t k = 0u; k < bs; ++k) {
+                if (d + 1u >= cap) {
+                    dst[start] = 0;
+                    return 0;
+                }
                 dst[d++] = L'\\';
             }
-            if (d + 1 >= cap) return 0;
+            if (d + 1u >= cap) {
+                dst[start] = 0;
+                return 0;
+            }
             dst[d++] = arg[i];
         }
     }
-    if (d + 2 >= cap) return 0;
+    if (d + 1u >= cap) {
+        dst[start] = 0;
+        return 0;
+    }
     dst[d++] = L'"';
     dst[d] = 0;
     return 1;
 }
 
 static void wappend_u64(wchar_t *dst, size_t cap, uint64_t v) {
+    if (!dst || cap == 0u) return;
+    size_t d = 0u;
+    while (d < cap && dst[d]) ++d;
+    if (d >= cap) return;
     wchar_t tmp[24];
     int n = 0;
     if (v == 0) {
@@ -90,8 +112,7 @@ static void wappend_u64(wchar_t *dst, size_t cap, uint64_t v) {
             v /= 10;
         }
     }
-    size_t d = wlen(dst);
-    while (n > 0 && d + 1 < cap) dst[d++] = tmp[--n];
+    while (n > 0 && d + 1u < cap) dst[d++] = tmp[--n];
     dst[d] = 0;
 }
 
@@ -149,7 +170,7 @@ static void remove_tree(const wchar_t *dir) {
         return;
     }
     pattern[0] = 0;
-    if (wcat_checked(pattern, 1024, dir) && wcat_checked(pattern, 1024, L"\\*")) {
+    if (TrWideCatChecked(pattern, 1024, dir) && TrWideCatChecked(pattern, 1024, L"\\*")) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(pattern, &fd);
         if (h != INVALID_HANDLE_VALUE) {
@@ -159,8 +180,8 @@ static void remove_tree(const wchar_t *dir) {
                     continue;
                 }
                 child[0] = 0;
-                if (!wcat_checked(child, 1024, dir) || !wcat_checked(child, 1024, L"\\") ||
-                    !wcat_checked(child, 1024, fd.cFileName)) {
+                if (!TrWideCatChecked(child, 1024, dir) || !TrWideCatChecked(child, 1024, L"\\") ||
+                    !TrWideCatChecked(child, 1024, fd.cFileName)) {
                     continue;
                 }
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
@@ -246,8 +267,8 @@ void WINAPI wWinMainCRTStartup(void) {
     uint64_t nonce = ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)qpc.QuadPart ^ (uint64_t)GetTickCount64();
     for (uint64_t attempt = 0; attempt < 32; ++attempt) {
         stageDir[0] = 0;
-        if (!wcat_checked(stageDir, 512, tmpBase) ||
-            !wcat_checked(stageDir, 512, L"TailRemote-setup-")) {
+        if (!TrWideCatChecked(stageDir, 512, tmpBase) ||
+            !TrWideCatChecked(stageDir, 512, L"TailRemote-setup-")) {
             break;
         }
         wappend_u64(stageDir, 512, nonce + attempt * 0x9E3779B97F4A7C15ULL);
@@ -273,20 +294,20 @@ void WINAPI wWinMainCRTStartup(void) {
 
     static wchar_t payloadDir[640];
     payloadDir[0] = 0;
-    wcat_checked(payloadDir, 640, stageDir);
-    wcat_checked(payloadDir, 640, L"\\TailRemote");
+    TrWideCatChecked(payloadDir, 640, stageDir);
+    TrWideCatChecked(payloadDir, 640, L"\\TailRemote");
 
     static wchar_t exePath[700];
     exePath[0] = 0;
-    wcat_checked(exePath, 700, payloadDir);
-    wcat_checked(exePath, 700, L"\\TailRemote.exe");
+    TrWideCatChecked(exePath, 700, payloadDir);
+    TrWideCatChecked(exePath, 700, L"\\TailRemote.exe");
 
     if (GetFileAttributesW(exePath) == INVALID_FILE_ATTRIBUTES) {
         payloadDir[0] = 0;
-        wcat_checked(payloadDir, 640, stageDir);
+        TrWideCatChecked(payloadDir, 640, stageDir);
         exePath[0] = 0;
-        wcat_checked(exePath, 700, payloadDir);
-        wcat_checked(exePath, 700, L"\\TailRemote.exe");
+        TrWideCatChecked(exePath, 700, payloadDir);
+        TrWideCatChecked(exePath, 700, L"\\TailRemote.exe");
     }
 
     size_t extraLen = extraArgs ? wlen(extraArgs) : 0;
@@ -301,12 +322,12 @@ void WINAPI wWinMainCRTStartup(void) {
     }
 
     int cmdOk = wcat_quoted(childCmd, cmdCap, exePath) &&
-                wcat_checked(childCmd, cmdCap, L" --setup --from-bootstrap --setup-exe ") &&
+                TrWideCatChecked(childCmd, cmdCap, L" --setup --from-bootstrap --setup-exe ") &&
                 wcat_quoted(childCmd, cmdCap, selfSetupExe) &&
-                wcat_checked(childCmd, cmdCap, L" --payload-dir ") &&
+                TrWideCatChecked(childCmd, cmdCap, L" --payload-dir ") &&
                 wcat_quoted(childCmd, cmdCap, payloadDir);
     if (cmdOk && extraLen > 0) {
-        cmdOk = wcat_checked(childCmd, cmdCap, L" ") && wcat_checked(childCmd, cmdCap, extraArgs);
+        cmdOk = TrWideCatChecked(childCmd, cmdCap, L" ") && TrWideCatChecked(childCmd, cmdCap, extraArgs);
     }
 
     DWORD exitCode = 1;

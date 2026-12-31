@@ -250,7 +250,7 @@ static void test_h264_and_h265_packetization(void)
 
     /* Truncated RTCP must not crash or trigger events */
     uint8_t trunc_rtcp[6] = {0x81, 206, 0x00, 0x02, 0x00, 0x00};
-    tailrtc_rtcp_parse_compound(trunc_rtcp, sizeof(trunc_rtcp), 0xAABBCCDDu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(trunc_rtcp, sizeof(trunc_rtcp), 0xAABBCCDDu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_pli == 0 && ev.got_fir == 0 && ev.got_rr == 0);
 
     /* PLI + FIR for WRONG SSRC must be ignored */
@@ -259,7 +259,7 @@ static void test_h264_and_h265_packetization(void)
         0x84, 206, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44,
         0x11, 0x22, 0x33, 0x44, 0x01, 0x00, 0x00, 0x00
     };
-    tailrtc_rtcp_parse_compound(fb_wrong, sizeof(fb_wrong), 0xAABBCCDDu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(fb_wrong, sizeof(fb_wrong), 0xAABBCCDDu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_pli == 0 && ev.got_fir == 0);
 
     /* PLI + FIR for matching SSRC: first FIR (seq=1) accepted */
@@ -268,16 +268,16 @@ static void test_h264_and_h265_packetization(void)
         0x84, 206, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0xAA, 0xBB, 0xCC, 0xDD,
         0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x00, 0x00, 0x00
     };
-    tailrtc_rtcp_parse_compound(fb_ok, sizeof(fb_ok), 0xAABBCCDDu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(fb_ok, sizeof(fb_ok), 0xAABBCCDDu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_pli == 1 && ev.got_fir == 1);
 
     /* Duplicate FIR with same seq=1 must be deduplicated */
-    tailrtc_rtcp_parse_compound(fb_ok + 12, 20, 0xAABBCCDDu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(fb_ok + 12, 20, 0xAABBCCDDu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_fir == 0);
 
     /* Next FIR with seq=2 must be accepted */
     fb_ok[28] = 0x02;
-    tailrtc_rtcp_parse_compound(fb_ok + 12, 20, 0xAABBCCDDu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(fb_ok + 12, 20, 0xAABBCCDDu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_fir == 1);
 
     /* 8. Full 1024-slot slab capacity, drops, and wraparound FIFO ordering */
@@ -304,10 +304,14 @@ static void test_h264_and_h265_packetization(void)
     }
 
     cap->count = 0;
-    pkts = tailrtc_h265_packetize_frame(
-        &hevc_sender, hvcc_idr, sizeof(hvcc_idr), 1, 180000, 1,
-        vps, sizeof(vps), hsps, sizeof(hsps), hpps, sizeof(hpps),
-        test_acquire, test_commit, cap);
+    tailrtc_video_frame_t hevc = {
+        .codec = TAILRTC_CODEC_H265, .data = hvcc_idr, .len = sizeof(hvcc_idr), .is_avcc = 1,
+        .rtp_timestamp_90khz = 180000, .is_keyframe = 1,
+        .vps = vps, .vps_len = sizeof(vps),
+        .sps = hsps, .sps_len = sizeof(hsps),
+        .pps = hpps, .pps_len = sizeof(hpps),
+    };
+    pkts = tailrtc_h265_packetize_frame(&hevc_sender, &hevc, test_acquire, test_commit, cap);
     CHECK(pkts == 4 && cap->count == 4); /* 1 AP + 3 FU */
 
     /* Verify multi-extmap header (12 + 12 = 24 bytes): playout-delay(5) + twcc(3) + 1B pad */
@@ -367,7 +371,7 @@ static void test_h264_and_h265_packetization(void)
         0xCA, 0xFE, 0xBA, 0xBE,
         0x01, 0xF4, 0x00, 0x05
     };
-    tailrtc_rtcp_parse_compound(nack_pkt, sizeof(nack_pkt), 0xCAFEBABEu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(nack_pkt, sizeof(nack_pkt), 0xCAFEBABEu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_nack == 1);
     CHECK(ev.nack_seq_count == 3u);
     CHECK(ev.nack_seqs[0] == 500u && ev.nack_seqs[1] == 501u && ev.nack_seqs[2] == 503u);
@@ -379,7 +383,7 @@ static void test_h264_and_h265_packetization(void)
         0xCA, 0xFE, 0xBA, 0xBE,
         0xFF, 0xFF, 0x00, 0x05 /* PID=0xFFFF, bit0=0x0000, bit2=0x0002 */
     };
-    tailrtc_rtcp_parse_compound(nack_wrap, sizeof(nack_wrap), 0xCAFEBABEu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(nack_wrap, sizeof(nack_wrap), 0xCAFEBABEu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_nack == 1 && ev.nack_seq_count == 3u);
     CHECK(ev.nack_seqs[0] == 0xFFFFu && ev.nack_seqs[1] == 0x0000u && ev.nack_seqs[2] == 0x0002u);
 
@@ -399,7 +403,7 @@ static void test_h264_and_h265_packetization(void)
         nack_huge[12u + i * 4u + 2u] = 0xFFu;
         nack_huge[12u + i * 4u + 3u] = 0xFFu;
     }
-    tailrtc_rtcp_parse_compound(nack_huge, sizeof(nack_huge), 0xCAFEBABEu, 1700000000000000ULL, &fir_state, &ev);
+    tailrtc_rtcp_parse_compound(nack_huge, sizeof(nack_huge), 0xCAFEBABEu, 0, 1700000000000000ULL, &fir_state, &ev);
     CHECK(ev.got_nack == 1 && ev.nack_seq_count == TAILRTC_MAX_NACK_SEQS);
 
     /* 11. Adversarial RTX: out_cap too small & orig_hdr_len < 12 rejected */
@@ -417,10 +421,11 @@ static void test_h264_and_h265_packetization(void)
     hevc_tiny[5] = 0; hevc_tiny[6] = 0; hevc_tiny[7] = 0; hevc_tiny[8] = 2;
     hevc_tiny[9] = 0x02; hevc_tiny[10] = 0x01; /* 2-byte NAL */
     cap->count = 0;
-    pkts = tailrtc_h265_packetize_frame(
-        &hevc_sender, hevc_tiny, sizeof(hevc_tiny), 1, 181000, 0,
-        NULL, 0, NULL, 0, NULL, 0,
-        test_acquire, test_commit, cap);
+    hevc = (tailrtc_video_frame_t){
+        .codec = TAILRTC_CODEC_H265, .data = hevc_tiny, .len = sizeof(hevc_tiny), .is_avcc = 1,
+        .rtp_timestamp_90khz = 181000, .is_keyframe = 0,
+    };
+    pkts = tailrtc_h265_packetize_frame(&hevc_sender, &hevc, test_acquire, test_commit, cap);
     CHECK(pkts == 2 && cap->count == 2);
     CHECK(cap->lens[0] == 24u + 1u && (cap->pkts[0][1] & 0x80u) == 0u);
     CHECK(cap->lens[1] == 24u + 2u && (cap->pkts[1][1] & 0x80u) == 0x80u);
@@ -435,15 +440,57 @@ static void test_h264_and_h265_packetization(void)
     small_idr[4] = (uint8_t)(19u << 1); small_idr[5] = 0x01u;
     memset(small_idr + 6, 0x99, 14);
     cap->count = 0;
-    pkts = tailrtc_h265_packetize_frame(
-        &hevc_sender, small_idr, sizeof(small_idr), 1, 182000, 1,
-        big_vps, sizeof(big_vps), big_sps, sizeof(big_sps), big_pps, sizeof(big_pps),
-        test_acquire, test_commit, cap);
+    hevc = (tailrtc_video_frame_t){
+        .codec = TAILRTC_CODEC_H265, .data = small_idr, .len = sizeof(small_idr), .is_avcc = 1,
+        .rtp_timestamp_90khz = 182000, .is_keyframe = 1,
+        .vps = big_vps, .vps_len = sizeof(big_vps),
+        .sps = big_sps, .sps_len = sizeof(big_sps),
+        .pps = big_pps, .pps_len = sizeof(big_pps),
+    };
+    pkts = tailrtc_h265_packetize_frame(&hevc_sender, &hevc, test_acquire, test_commit, cap);
     CHECK(pkts == 4 && cap->count == 4); /* 3 separate param-set NALs + 1 IDR */
     CHECK(cap->lens[0] == 24u + 500u && cap->pkts[0][24] == 0x40u);
     CHECK(cap->lens[1] == 24u + 500u && cap->pkts[1][24] == 0x42u);
     CHECK(cap->lens[2] == 24u + 500u && cap->pkts[2][24] == 0x44u);
     CHECK(cap->lens[3] == 24u + 16u && (cap->pkts[3][1] & 0x80u) == 0x80u);
+
+    uint8_t sei[] = {0x4e, 1, 144, 4, 3, 232, 1, 144, 0x80};
+    hevc.prefix_sei = sei;
+    hevc.prefix_sei_len = sizeof(sei);
+    hevc.vps_len = hevc.sps_len = hevc.pps_len = 100u;
+    big_vps[1] = big_sps[1] = big_pps[1] = 2;
+    size_t ap_len = 2u + 3u * 102u + 2u + sizeof(sei);
+    hevc_sender.max_payload = (uint16_t)(ap_len + 12u);
+    cap->count = 0;
+    CHECK(tailrtc_video_frame_packet_count(&hevc_sender, &hevc) == 2);
+    pkts = tailrtc_h265_packetize_frame(&hevc_sender, &hevc, test_acquire, test_commit, cap);
+    CHECK(pkts == 2 && cap->count == 2 && cap->lens[0] == 24u + ap_len);
+    CHECK(cap->pkts[0][24] == 0x60 && cap->pkts[0][25] == 1);
+    const uint8_t *last = cap->pkts[0] + cap->lens[0] - sizeof(sei);
+    CHECK(tailrtc_rd_be16(last - 2) == sizeof(sei) && memcmp(last, sei, sizeof(sei)) == 0);
+    CHECK((cap->pkts[0][1] & 0x80) == 0 && (cap->pkts[1][1] & 0x80) != 0);
+
+    --hevc_sender.max_payload;
+    cap->count = 0;
+    CHECK(tailrtc_video_frame_packet_count(&hevc_sender, &hevc) == 5);
+    pkts = tailrtc_h265_packetize_frame(&hevc_sender, &hevc, test_acquire, test_commit, cap);
+    CHECK(pkts == 5 && cap->count == 5 && cap->lens[3] == 24u + sizeof(sei));
+    CHECK(memcmp(cap->pkts[3] + 24, sei, sizeof(sei)) == 0);
+    CHECK((cap->pkts[3][1] & 0x80) == 0 && (cap->pkts[4][1] & 0x80) != 0);
+
+    uint8_t large_sei[400] = {0x4e, 1};
+    hevc.prefix_sei = large_sei;
+    hevc.prefix_sei_len = sizeof(large_sei);
+    cap->count = 0;
+    pkts = tailrtc_h265_packetize_frame(&hevc_sender, &hevc, test_acquire, test_commit, cap);
+    CHECK(pkts < 0 && cap->count == 0);
+    CHECK(tailrtc_video_frame_packet_count(&hevc_sender, &hevc) == UINT32_MAX);
+
+    hevc.is_keyframe = 0;
+    cap->count = 0;
+    CHECK(tailrtc_video_frame_packet_count(&hevc_sender, &hevc) == 1);
+    pkts = tailrtc_h265_packetize_frame(&hevc_sender, &hevc, test_acquire, test_commit, cap);
+    CHECK(pkts == 1 && cap->count == 1 && cap->pkts[0][24] == small_idr[4]);
 
     free(cap);
 }
@@ -472,9 +519,7 @@ static tailrtc_t *alloc_test_rtc(slab_cb_state_t *cb)
     tailrtc_t *rtc = (tailrtc_t *)calloc(1, sizeof(*rtc));
     CHECK(rtc != NULL);
     rtc->sock = TAILRTC_INVALID_SOCK;
-#if defined(_WIN32)
-    rtc->wake_sock = TAILRTC_INVALID_SOCK;
-#else
+#if !defined(_WIN32)
     rtc->wake_pipe[0] = -1;
     rtc->wake_pipe[1] = -1;
 #endif

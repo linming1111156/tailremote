@@ -78,6 +78,8 @@ enum TailRemoteCLI {
           tailremote display remove          Remove the virtual display
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
+          tailremote direct trusted          List trusted devices and IDs
+          tailremote direct revoke ID        Revoke a trusted device
           tailremote direct rotate-token     Generate a new Direct Network access token
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
@@ -282,7 +284,7 @@ enum TailRemoteCLI {
     @inline(never)
     private static func runDirect(args: [String]) -> Int32 {
         guard let action = args.first else {
-            return failC("Usage: tailremote direct on [--port N] | off | rotate-token")
+            return failC("Usage: tailremote direct on [--port N] | off | rotate-token | trusted | revoke ID")
         }
         var setEnabled: Bool?
         var setPort: Int?
@@ -300,6 +302,24 @@ enum TailRemoteCLI {
         case "off":
             setEnabled = false
             json = "{\"enabled\":false}"
+        case "trusted":
+            for device in DirectCredentials(settings: SettingsStore.defaultURL).devices {
+                out(["id", "name", "platform", "createdAt"].compactMap { device[$0] }.joined(separator: "  "))
+            }
+            return 0
+        case "revoke":
+            guard args.count == 2, let id = UUID(uuidString: args[1])?.uuidString.lowercased() else {
+                return failC("Usage: tailremote direct revoke ID")
+            }
+            switch localRequest(method: "DELETE", path: "/api/direct/credentials/" + id, body: nil) {
+            case .notRunning:
+                do { try DirectCredentials(settings: SettingsStore.defaultURL).revoke(id) }
+                catch { return fail(error.localizedDescription) }
+            case .transportError(let message): return fail(message)
+            case .response(let code, let data):
+                guard code == 200 else { return fail(extractError(data) ?? "Could not revoke trust.") }
+            }
+            return 0
         case "rotate-token":
             rotateToken = true
             json = "{\"rotateToken\":true}"
@@ -318,7 +338,7 @@ enum TailRemoteCLI {
                 }
                 cfg.port = UInt16(port)
             }
-            if rotateToken || (cfg.enabled && cfg.token.isEmpty) {
+            if rotateToken || (cfg.enabled && !DirectNetworkConfig.isShortToken(cfg.token)) {
                 cfg.token = DirectNetworkConfig.generateToken()
             }
             do {
@@ -493,6 +513,7 @@ enum TailRemoteCLI {
         #endif
         let codecList = strsVal(status, "codecs").joined(separator: ",")
         outKV("Host:     ", "macOS " + osStr + " (" + arch + "), codecs=" + (codecList.isEmpty ? "none" : codecList))
+        outKV("TailVision: ", boolVal(status, "supportsQualityMode") ? "on" : "off")
         puts(ready ? "Status:   Ready" : "Status:   Action required")
         outKV("URL:      ", url ?? "(unavailable)")
         if directEnabled {
@@ -650,6 +671,7 @@ enum TailRemoteCLI {
         if width > 0 && height > 0 { appendMeta(&meta, dims(width, height)) }
         if fps > 0 { appendMeta(&meta, String(fps) + "fps") }
         if let enc = str(session, "encoder") ?? str(session, "codec") { appendMeta(&meta, enc) }
+        if let saver = session["dataSaver"] as? Bool { appendMeta(&meta, saver ? "Data Saver" : "Maxxing") }
         if let path = str(session, "networkPath") { appendMeta(&meta, path) }
         else if isDirect { appendMetaC(&meta, "direct") }
         if let state = str(session, "connectionState") { appendMeta(&meta, state) }

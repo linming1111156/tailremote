@@ -55,9 +55,13 @@ def main():
                         entered.set()
                         if not release.wait(5):
                             status = 500
-                        body = json.dumps({'service': 'tailremote', 'name': 'Relay', 'lan': [{
-                            'mac': '02:AA:BB:CC:DD:EE', 'ip': '192.0.2.20',
-                            'broadcast': '192.0.2.255', 'subnet': '192.0.2.0/24'}]})
+                        body = json.dumps({
+                            'service': 'tailremote',
+                            'deviceId': '0123456789abcdef0123456789abcdef',
+                            'name': 'Relay',
+                            'lan': [{
+                                'mac': '02:AA:BB:CC:DD:EE', 'ip': '192.0.2.20',
+                                'broadcast': '192.0.2.255', 'subnet': '192.0.2.0/24'}]})
                 else:
                     status = 404
                 self.send_response(status)

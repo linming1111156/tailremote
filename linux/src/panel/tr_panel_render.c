@@ -383,16 +383,16 @@ void tr_panel_render(const tr_gfx_t *g, cairo_t *cr, double scale_x, double scal
             double text_w = has_action
                 ? (btn.x - text_x - 12.0)
                 : ((row.x + row.w - ((double)TR_CARD_PAD - 1.0)) - text_x);
-            tr_panel_draw_text_box(g, cr, peer->hostname, text_x, row.y + 9.0, text_w, 21.0,
-                                   &f_peer, peer->online ? pal->fg : pal->fg_secondary);
+            bool copyable = peer->online && peer->url[0];
+            bool name_hot = copyable && hovered.kind == TR_HIT_PEER_NAME && hovered.peer_index == (int)i;
+            bool name_focused = focused.kind == TR_HIT_PEER_NAME && focused.peer_index == (int)i;
+            bool peer_copied = copyable && (name_hot || name_focused) && now_ms < peer->copied_until_ms;
+            const char *name = peer_copied ? "Copied" : name_hot ? "Copy Link" : peer->hostname;
+            tr_rgba_t name_color = peer_copied ? pal->emerald_fg : peer->online ? pal->fg : pal->fg_secondary;
+            tr_panel_draw_text_box(g, cr, name, text_x, row.y + 9.0, text_w, 21.0, &f_peer, name_color);
 
-            bool peer_copied = (now_ms < peer->copied_until_ms);
             bool has_wake_fb = (!peer->online && peer->wake_feedback[0] && now_ms < peer->wake_feedback_until_ms);
-
-            if (peer_copied) {
-                tr_panel_draw_dot_label(g, cr, text_x, row.y + 29.0, text_w,
-                                        pal->emerald, pal->emerald_fg, "Copied", &f_sub);
-            } else if (has_wake_fb) {
+            if (has_wake_fb) {
                 tr_rgba_t fb_col = peer->wake_feedback_is_err ? pal->warning : pal->emerald_fg;
                 tr_panel_draw_dot_label(g, cr, text_x, row.y + 29.0, text_w,
                                         fb_col, fb_col, peer->wake_feedback, &f_sub);

@@ -42,6 +42,7 @@ typedef struct {
     PFN_vaGetConfigAttributes    vaGetConfigAttributes;
     PFN_vaCreateConfig           vaCreateConfig;
     PFN_vaDestroyConfig          vaDestroyConfig;
+    PFN_vaQuerySurfaceAttributes vaQuerySurfaceAttributes;
 
     PFN_vaCreateSurfaces         vaCreateSurfaces;
     PFN_vaDestroySurfaces        vaDestroySurfaces;
@@ -92,6 +93,8 @@ typedef struct tr_vaapi_ctx {
     VAConfigID   vpp_cfg_id;
     VAContextID  vpp_ctx_id;
     bool         vpp_ready;
+    bool         dmabuf_prime2_unsupported;
+    bool         dmabuf_prime2_logged;
 
     VAProfile    va_profile;
     VAEntrypoint va_entrypoint;
@@ -131,6 +134,9 @@ typedef struct tr_vaapi_ctx {
     uint32_t     fps;
     uint32_t     bitrate_bps;
     bool         bitrate_dirty;
+    bool         short_vbv;
+    uint32_t     settle_fps;
+    bool         cadence_dirty;
     uint8_t      h264_profile_idc;
     uint8_t      level_idc;
     tr_vaapi_hevc_geom_t hevc_geom;
@@ -157,6 +163,7 @@ typedef struct tr_vaapi_ctx {
 
 bool tr_vaapi_load_libs(vaapi_libs_t *l);
 void tr_vaapi_unload_libs(vaapi_libs_t *l);
+bool tr_vaapi_config_supports_drm_prime2(const vaapi_libs_t *l, VADisplay dpy, VAConfigID cfg_id);
 bool tr_vaapi_open_display(const vaapi_libs_t *l, tr_codec_t codec, uint8_t h264_profile_idc, bool hdr,
                            int preferred_render_idx,
                            int *out_fd, VADisplay *out_dpy,

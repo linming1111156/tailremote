@@ -3,6 +3,42 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.6.0 (2026-12-31)
+
+In 2.6, the sharpest image gets sharper. I introduce **TailVision**, a built-from-scratch image quality engine that keeps image crisp and scrolling smooth with less bandwidth and even lower latency on NVIDIA GPUs, even on weak connections. [Behind the scenes: how TailVision works](https://lewiso.com/writing/tailvision-for-human-eyes)
+
+### Highlights
+- **TailVision image quality engine**: Closed-loop content-aware quality control across macOS (VideoToolbox), Windows (NVENC / AMF / QuickSync), and Linux (VA-API / NVENC) that adapts every frame to screen activity, live bandwidth, and GPU load (#445). For debugging only (not recommended for normal use), set `TAILREMOTE_TAILVISION=0` before launching the host to fall back to legacy rate control; `tailremote status` reports `TailVision: on` or `off`, and the web HUD marks when it is disabled.
+- **One-tap Direct Network approval & single-port TLS**: Direct Network on port `7444` now serves pinned TLS 1.2 alongside plaintext HTTP on the same port, replaces legacy access-code cookies with random session cookies, and pops up native 3-choice approval prompts (`Allow Once`, `Always Trust`, `Deny`) in parallel with the 6-character code.
+- **Lower-latency direct LAN media path for Tailscale sessions**: Tailscale sessions automatically advertise and prefer direct LAN UDP paths when both devices share a local network and Direct Network is enabled.
+- **Draggable top control bar & touch gestures**: Drag the web viewer top bar horizontally with center snap; touch long-press splits cleanly into right-click on release or left-click drag on move, with tap-to-resume when a browser blocks autoplay (#374).
+- **Linux Wayland tray & portal clipboard**: Added native StatusNotifierItem / DBusMenu system tray support to the Linux Wayland panel (#395) and Desktop Portal bidirectional clipboard sync for RemoteDesktop sessions (#382).
+- **Windows 10 WGC fallback & NixOS support**: Added post-DXGI Windows Graphics Capture fallback on Windows 10 (#392), automatic rotated-display DXGI frame rotation (#411, #437), and NixOS Tailscale CLI / `/nix/store` support (#399).
+
+### Fixes
+- **HDR color & mobile rendering**: Aligned macOS HDR10 desktop white levels in Chromium, fixed Android Chrome HDR washout and zoom/keyboard overlay flicker, and injected missing Windows HEVC colour metadata (#416).
+- **Video & transport stability**: Fixed macOS high-resolution/high-fps H.264 output, stabilized live Windows HEVC resolution/fps changes, fixed WebKit `jitterBufferTarget` freezes (#307), viewer refresh-rate re-probing (#389), OpenSSL 3.0.2 SRTP HMAC-SHA1 tags (#378), OpenSSL 4.1.1 builds, NACK frame boundaries, Linux idle frame delivery, and updater SHA-256 verification (#418).
+- **Input, IME & cursors**: Aligned 21 system cursor shapes across macOS, Windows, Linux, and web (#428); fixed Android pinch-zoom falsely pausing muted autoplay video, zoomed soft-keyboard viewport shifts (#404), SwiftKey/Android composition and latched modifier shortcuts (#397, #400, #401), Japanese JIS IME mode switching (#415), macOS paired mouse event numbers (#434), GNOME Wayland portal restore retries (#409), and Wayland scroll axis events.
+- **Hub, files & Windows setup**: Fixed Windows active Explorer tab file drop targets (#435), user-session clipboard fallback (#426), Windows Setup warning and disabling Remote Unlock for unprotected install folders (#433), `.webmanifest` MIME type (#450), custom firewall scope preservation (#444), interactive relaunch after SYSTEM updates (#398), Direct Network port error reporting (#384), Linux standalone Direct `/api/status` auth (#385), macOS download FD cleanup (#402), and macOS Hub hover bounds plus Direct-tab peer recovery.
+
+## v2.5.1 (2026-12-27)
+
+> Native apps for iPad, Android, Desktop & Steam Deck: [tailremote.com/apps](https://tailremote.com/apps/) (feedback: [#179](https://github.com/LewisOrton/tailremote/issues/179)).
+
+### Highlights
+- **Automatic HDR10 in Maxxing mode**: HDR10 is now negotiated automatically when both host display and viewer browser support HEVC Main10, with a live `H.265 HDR` indicator in the Stats HUD (removing the manual HDR toggle).
+- **Smoother LAN audio and lower input latency**: Bounded LAN video keyframe bursts so Opus audio stays uninterrupted alongside 4K video, improved SCTP latency, and improved Windows timer precision.
+- **Cleaner controls**: Removed the Wake-on-LAN device list from the web stream settings panel, simplified desktop panel wake status to `Waking up...`, allowed dragging the Linux panel window from any empty background area, and kept the Diagnostics panel open when clicking the remote screen.
+
+### Fixes
+- **Windows Intel QSV hardware encoding**: Fixed async Media Foundation stream-change handling so Intel QSV hardware H.264 encoders no longer fail startup negotiation and fall back to software encoding (#377).
+- **iPhone paste reliability**: Read plain text directly from clipboard items before falling back so dismissing the iOS paste prompt reliably syncs text to the remote host (#376).
+- **Linux Wayland focus stealing**: Only poll the Wayland clipboard when shared data-control is available so active sessions no longer steal window focus on GNOME and KDE (#365).
+- **Linux GNOME lock screen and first frame**: Automatically wake the idle GNOME shield before starting capture, guide viewers when no desktop session is active, and replay the last cached frame on RTCP PLI/FIR requests (#354, #359).
+- **Linux VA-API compatibility**: Check `DRM_PRIME_2` support before DMA-BUF import to prevent hardware capture failures on unsupported GPU drivers (#353).
+- **macOS Korean input**: Toggle Korean and ASCII input sources properly on `HangulMode` key presses (#251).
+- **Host identity and macOS performance**: Added stable `deviceId` advertising over mDNS/LAN and cached macOS Tailscale executable signature checks.
+
 ## v2.5.0 (2026-12-25)
 
 Merry Christmas! Here is v2.5.0, my Christmas gift release 🎄

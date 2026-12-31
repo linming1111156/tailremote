@@ -7,14 +7,15 @@ This document covers building TailRemote from source, signing/notarizing macOS r
 ## Build from Source
 
 ### macOS
-Requires Xcode Command Line Tools (Swift 5.10+) on Apple Silicon (macOS 13.0+):
+Requires Xcode Command Line Tools (Swift 5.10+) and CMake on Apple Silicon (macOS 13.0+):
 
 ```sh
+./tailrtc/scripts/build_mbedtls_min.sh
 ./macos/install.sh
 open ~/Applications/TailRemote.app
 ```
 
-This builds `TailRemote.app`, installs it to `~/Applications/TailRemote.app`, and symlinks the CLI to `/opt/homebrew/bin/tailremote`.
+This builds `TailRemote.app`, installs it to `~/Applications/TailRemote.app`, and symlinks the CLI to `/opt/homebrew/bin/tailremote` (or `~/.local/bin/tailremote` when `/opt/homebrew/bin` is unavailable or not writable).
 
 Settings are persisted in `~/Library/Application Support/TailRemote/settings.json`.
 

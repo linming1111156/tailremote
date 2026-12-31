@@ -20,6 +20,7 @@ extension LANInterface {
 
 struct CachedPeerWOL: Equatable, Sendable {
     let id, name, dns: String
+    let deviceId: String?
     let hostName: String?
     let deviceType: String?
     let mac, ip, broadcast, subnet: String
@@ -27,11 +28,12 @@ struct CachedPeerWOL: Equatable, Sendable {
     var updatedAt: TimeInterval = Date().timeIntervalSince1970
 
     init(
-        id: String, name: String, dns: String, hostName: String? = nil, deviceType: String?,
+        id: String, deviceId: String? = nil, name: String, dns: String, hostName: String? = nil, deviceType: String?,
         mac: String, ip: String, broadcast: String, subnet: String, lan: [LANInterface],
         updatedAt: TimeInterval = Date().timeIntervalSince1970
     ) {
         self.id = id
+        self.deviceId = SettingsStore.isValidDeviceID(deviceId) ? deviceId : nil
         self.name = name
         self.dns = dns
         self.hostName = hostName
@@ -49,6 +51,7 @@ struct CachedPeerWOL: Equatable, Sendable {
             "name": name, "dns": dns, "mac": mac, "ip": ip,
             "broadcast": broadcast, "subnet": subnet, "lan": lan.map(\.dictionary), "updatedAt": updatedAt
         ]
+        if let deviceId, !deviceId.isEmpty { dict["deviceId"] = deviceId }
         if let hostName, !hostName.isEmpty { dict["hostName"] = hostName }
         if let deviceType, !deviceType.isEmpty { dict["deviceType"] = deviceType }
         return dict
@@ -65,8 +68,11 @@ extension CachedPeerWOL {
             parsedLAN = [LANInterface(mac: mac, ip: ip, broadcast: broadcast, subnet: subnet)]
         }
         let rawHost = (dict["hostName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDeviceId = (dict["deviceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(
-            id: id, name: name, dns: (dict["dns"] as? String) ?? "",
+            id: id,
+            deviceId: SettingsStore.isValidDeviceID(rawDeviceId) ? rawDeviceId : nil,
+            name: name, dns: (dict["dns"] as? String) ?? "",
             hostName: rawHost?.isEmpty == false ? rawHost : nil,
             deviceType: dict["deviceType"] as? String,
             mac: mac, ip: ip, broadcast: broadcast, subnet: subnet, lan: parsedLAN,
@@ -410,8 +416,10 @@ enum WakeOnLAN {
             var map = (root["wolPeers"] as? [String: Any]) ?? [:]
             for peer in updates {
                 guard let pri = peer.lan.first else { continue }
+                let prevDeviceId = (map[peer.id] as? [String: Any])?["deviceId"] as? String
                 map[peer.id] = CachedPeerWOL(
-                    id: peer.id, name: peer.name, dns: peer.url?.host ?? "", hostName: peer.hostName, deviceType: peer.deviceType,
+                    id: peer.id, deviceId: peer.deviceId ?? prevDeviceId,
+                    name: peer.name, dns: peer.url?.host ?? "", hostName: peer.hostName, deviceType: peer.deviceType,
                     mac: pri.mac, ip: pri.ip, broadcast: pri.broadcast, subnet: pri.subnet, lan: peer.lan, updatedAt: now
                 ).dictionary
             }

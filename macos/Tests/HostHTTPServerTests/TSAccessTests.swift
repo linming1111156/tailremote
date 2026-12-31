@@ -274,6 +274,11 @@ final class TSAccessTests: XCTestCase {
 
     @MainActor
     func testRefreshPeersBackgroundSkipsSyncInDirectOnlyMode() async {
+        let savedTab = UserDefaults.standard.object(forKey: "ShareTab")
+        defer {
+            if let savedTab { UserDefaults.standard.set(savedTab, forKey: "ShareTab") }
+            else { UserDefaults.standard.removeObject(forKey: "ShareTab") }
+        }
         let host = HostController()
         host.access = nil
         host.networkError = "Connect Tailscale to continue."
@@ -287,7 +292,9 @@ final class TSAccessTests: XCTestCase {
             onPeersUpdated: { _ in },
             readRecent: { [:] }
         )
+        host.directConfig.enabled = true
         model.directEnabled = true
+        model.shareTab = .direct
         model.discoveryError = "Connect Tailscale to continue."
         model.onChange = { state in
             observingDiscovering.append(state.discovering)
@@ -327,6 +334,7 @@ final class TSAccessTests: XCTestCase {
             readRecent: { [:] }
         )
         modelRef = model
+        host.directConfig.enabled = false
         model.directEnabled = false
         model.discoveryError = "Connect Tailscale to continue."
         model.onChange = { state in
@@ -367,6 +375,7 @@ final class TSAccessTests: XCTestCase {
             readRecent: { [:] }
         )
         modelRef = model
+        host.directConfig.enabled = true
         model.directEnabled = true
 
         await withCheckedContinuation { cont in

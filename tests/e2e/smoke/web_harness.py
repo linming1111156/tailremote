@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
@@ -14,6 +16,8 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from .cdp import CDPClient
 
 EXTENSION_PREFIXES = ("chrome-extension://", "moz-extension://")
 
@@ -167,6 +171,141 @@ def close_cdp_target(cdp: Any, target_id: str, sid: str, *, clear_touch: bool = 
         pass
 
 
+def max_h264_level(sdp: str) -> int:
+    levels = [
+        int(m.group(1), 16)
+        for m in re.finditer(
+            r"profile-level-id=(?:42e0|4d00|4d40|640c|6400)([0-9a-f]{2})\b",
+            sdp,
+            re.I,
+        )
+    ]
+    return max(levels, default=0)
+
+
+LOOPBACK_JS = """
+window.__answerLoopback = async (options, sessionID, {small, manual, bars, paused} = {}) => {
+  window.__stopLoopbackVideo?.();
+  const host = new RTCPeerConnection();
+  window.__loopbackHostPc = host;
+  host.ondatachannel = ({channel}) => { if (channel.label === 'input') window.__hostInput = channel; };
+  const canvas = document.createElement('canvas');
+  canvas.width = small ? 320 : 640;
+  canvas.height = small ? 180 : 360;
+  const ctx = canvas.getContext('2d');
+  let tick = 0;
+  const paint = () => {
+    if (bars) {
+      ['#000', '#fff', '#f00', '#0f0', '#00f'].forEach((color, i) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(i * 128, 0, 128, 360);
+      });
+    } else {
+      tick = (tick + 1) % 360;
+      ctx.fillStyle = small ? (tick % 2 ? '#1188ff' : '#22cc88') : `hsl(${tick}, 70%, 45%)`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+  };
+  if (!manual) paint();
+  const stream = canvas.captureStream(manual ? 0 : 15);
+  const track = stream.getVideoTracks()[0];
+  let timer;
+  if (manual) {
+    window.__startLoopbackVideo = () => {
+      const frame = () => { paint(); track.requestFrame?.(); };
+      frame();
+      timer = setInterval(frame, 50);
+    };
+  } else {
+    timer = setInterval(paint, 66);
+  }
+  window.__stopLoopbackVideo = () => {
+    clearInterval(timer);
+    for (const t of stream.getTracks()) t.stop();
+    host.close();
+    window.__stopLoopbackVideo = null;
+    window.__startLoopbackVideo = null;
+    window.__restoreTrack = null;
+    window.__loopbackHostPc = null;
+    window.__loopbackReady = false;
+  };
+  await host.setRemoteDescription({ type: 'offer', sdp: JSON.parse(options.body).sdp });
+  const sender = host.addTrack(track, stream);
+  const gathered = new Promise(resolve => {
+    host.onicecandidate = e => { if (!e.candidate) resolve(); };
+  });
+  await host.setLocalDescription(await host.createAnswer());
+  await gathered;
+  if (paused) {
+    await sender.replaceTrack(null);
+    window.__restoreTrack = () => sender.replaceTrack(track);
+  }
+  window.__loopbackReady = true;
+  return Response.json({ sessionID, sdp: host.localDescription.sdp });
+};
+window.addEventListener('pagehide', () => window.__stopLoopbackVideo?.());
+"""
+
+LOOPBACK_OFFER_JS = LOOPBACK_JS + """
+(() => {
+  const fetchApi = window.fetch;
+  window.fetch = async (path, options) => {
+    if (path !== '/api/offer') return fetchApi(path, options);
+    return window.__answerLoopback(options, 'autoplay-loopback');
+  };
+})();
+"""
+
+
+def _wait_until(pred, msg, timeout: float = 8.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not pred():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(msg() if callable(msg) else msg)
+        time.sleep(min(0.03, remaining))
+
+
+def _wait_next(items: list[Any], before: int, msg: str, timeout: float = 8.0) -> Any:
+    _wait_until(lambda: len(items) > before, msg, timeout)
+    return items[-1]
+
+
+def assert_no_browser_errors(
+    diag: Diagnostics,
+    label: str,
+    allowed_http: tuple[str, ...] = (),
+) -> None:
+    with diag.lock:
+        http_errs = [e for e in diag.http_errors if not any(tok in e for tok in allowed_http)]
+        errors = (
+            [f"console.error: {e}" for e in diag.console_errors]
+            + [f"pageerror: {e}" for e in diag.page_errors]
+            + [f"http: {e}" for e in http_errs]
+        )
+    if errors:
+        raise RuntimeError(f"[{label}] Unexpected browser errors: {errors!r}")
+
+
+@contextlib.contextmanager
+def cdp_case(ws_url: str, init_script: str | None = None, *, timeout: float = 15.0):
+    cdp = CDPClient(ws_url, timeout=timeout, handshake_timeout=timeout)
+    target, session = open_cdp_target(cdp)
+    diag = Diagnostics()
+    cdp.on_event(diag.handle_event)
+    try:
+        if init_script is not None:
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": init_script}, session_id=session)
+        yield cdp, target, session, diag
+    finally:
+        try:
+            cdp.evaluate("window.__stopLoopbackVideo?.()", session)
+        except Exception:
+            pass
+        close_cdp_target(cdp, target, session)
+        cdp.close()
+
+
 def _is_extension_url(url: str | None) -> bool:
     return bool(url) and any(url.startswith(p) for p in EXTENSION_PREFIXES)
 
@@ -315,7 +454,22 @@ class SmokeHTTPHandler(http.server.SimpleHTTPRequestHandler):
             return
         if path.startswith("/api/sessions/") and path.endswith("/stream"):
             self.stream_requests.append((path, body))
+            stream_gate = self.race_hooks.get("stream_post_gate")
+            if stream_gate is not None and not stream_gate.is_set():
+                self.race_hooks["stream_post_seen"].set()
+                stream_gate.wait(timeout=5.0)
+            if self.race_hooks.get("fail_stream_once"):
+                self.race_hooks["fail_stream_once"] = False
+                self._send_json({"error": "temporary"}, status=500)
+                return
             self._send_json({"ok": True, "maxSizeApplied": True})
+            return
+        if path.startswith("/api/sessions/") and path.endswith("/display"):
+            display_gate = self.race_hooks.get("display_post_gate")
+            if display_gate is not None and not display_gate.is_set():
+                self.race_hooks["display_post_seen"].set()
+                display_gate.wait(timeout=5.0)
+            self._send_json({"ok": True})
             return
         if path.startswith("/api/displays/") and path.endswith("/mode"):
             post_gate = self.race_hooks.get("mode_post_gate")

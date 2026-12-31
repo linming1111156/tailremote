@@ -260,7 +260,7 @@ void tr_panel_draw_update_sheet(const tr_gfx_t *g, cairo_t *cr,
 
     const char *notes = st->update_notes[0]
                             ? st->update_notes
-                            : "A new version of TailRemote is ready to install.";
+                            : "A new version of TailRemote is available.";
     double notes_y = div_y + 10.0;
     double notes_h = l->update_sheet_now_btn.y - notes_y - 12.0;
     draw_wrapped_text(g, cr, notes, card.x + pad, notes_y, card.w - 2.0 * pad, notes_h,
@@ -277,7 +277,7 @@ void tr_panel_draw_update_sheet(const tr_gfx_t *g, cairo_t *cr,
                      : now_hot ? pal->accent_hover
                                : pal->accent;
     tr_panel_draw_primary_btn_chrome(g, cr, l->update_sheet_now_btn, 8.0, now_bg, pal);
-    tr_panel_draw_text_box(g, cr, "Update Now",
+    tr_panel_draw_text_box(g, cr, st->update_sha256[0] ? "Update Now" : "View Release",
                            l->update_sheet_now_btn.x, l->update_sheet_now_btn.y,
                            l->update_sheet_now_btn.w, l->update_sheet_now_btn.h,
                            &f_btn, pal->accent_fg);

@@ -1,5 +1,6 @@
 #include "Firewall.h"
 #include "ProtectedFs.h"
+#include "process/UserSessionLaunch.h"
 #include "VirtualDisplay.h"
 #include "updater/Updater.h"
 #include "../installer/InstallerInternal.h"
@@ -108,10 +109,17 @@ int testServiceDirectoryTrust() {
     const std::wstring cmdExe = fs::join(sysDir, L"cmd.exe");
     CHECK(fs::isTrustedServiceExecutable(cmdExe));
 
+    CHECK(!fs::isTrustedServiceParentPath(L"C:\\"));
+    CHECK(!fs::isTrustedServiceParentPath(L"C:\\TailRemote"));
+    CHECK(!fs::isTrustedServiceParentPath(L"C:\\MissingParent\\TailRemote"));
+    CHECK(!fs::isTrustedServiceParentPath(L"C:\\ProgramData\\TailRemote"));
+
     wchar_t pfBuf[MAX_PATH]{};
     const DWORD pfLen = GetEnvironmentVariableW(L"ProgramFiles", pfBuf, ARRAYSIZE(pfBuf));
     if (pfLen > 0 && pfLen < ARRAYSIZE(pfBuf)) {
         CHECK(fs::isTrustedServiceDirectory(std::wstring(pfBuf, pfLen)));
+        CHECK(fs::isTrustedServiceParentPath(fs::join(pfBuf, L"TailRemote")));
+        CHECK(fs::isTrustedServiceParentPath(fs::join(pfBuf, L"MissingParent\\TailRemote")));
     }
 
     const std::wstring tempRoot = fs::tempDirectory();
@@ -129,16 +137,20 @@ int testServiceDirectoryTrust() {
     LocalFree(writableSd);
     CHECK(createdWritable != FALSE);
     CHECK(!fs::isTrustedServiceDirectory(writableDir));
+    CHECK(!fs::isTrustedServiceParentPath(fs::join(writableDir, L"TailRemote")));
+    CHECK(!fs::isTrustedServiceParentPath(fs::join(writableDir, L"MissingParent\\TailRemote")));
 
     const std::wstring writableExe = fs::join(writableDir, L"fake.exe");
     HANDLE f = CreateFileW(writableExe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     CHECK(f != INVALID_HANDLE_VALUE);
     CloseHandle(f);
+    CHECK(!fs::isTrustedServiceParentPath(writableExe));
     CHECK(!fs::isTrustedServiceExecutable(writableExe));
 
     const std::wstring junctionDir = fs::join(scratch, L"trusted-junction");
     CHECK(createDirectoryJunction(junctionDir, sysDir));
     CHECK(fs::isReparsePoint(junctionDir));
+    CHECK(!fs::isTrustedServiceParentPath(junctionDir));
     CHECK(!fs::isTrustedServiceDirectory(junctionDir));
     CHECK(!fs::isTrustedServiceExecutable(fs::join(junctionDir, L"cmd.exe")));
     RemoveDirectoryW(junctionDir.c_str());
@@ -176,6 +188,11 @@ int testServiceDirectoryTrust() {
             CHECK(tf != INVALID_HANDLE_VALUE);
             CloseHandle(tf);
             CHECK(fs::isTrustedServiceExecutable(trustedExe));
+            CHECK(!fs::isTrustedServiceParentPath(trustedExe));
+            const auto link = fs::join(trustedDir, L"junction");
+            CHECK(createDirectoryJunction(link, sysDir));
+            CHECK(!fs::isTrustedServiceParentPath(link));
+            CHECK(RemoveDirectoryW(link.c_str()));
 
             const std::wstring userOwnedExe = fs::join(trustedDir, L"user-owned.exe");
             HANDLE uof = CreateFileW(userOwnedExe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
@@ -222,6 +239,30 @@ int testServiceDirectoryTrust() {
     }
 
     CHECK(fs::removeAll(scratch));
+    return 0;
+}
+
+int testUserSessionLaunch() {
+    const std::wstring app = L"C:\\Program Files\\TailRemote\\TailRemote.exe";
+    const std::wstring dir = L"C:\\Program Files\\TailRemote";
+
+    CHECK(quoteWin32Arg(L"C:\\Program Files\\TailRemote.exe") == L"\"C:\\Program Files\\TailRemote.exe\"");
+    CHECK(quoteWin32Arg(L"C:\\a\"b\\") == L"\"C:\\a\\\"b\\\\\"");
+    CHECK(buildAppLaunchCommandLine(app, true) == L"\"C:\\Program Files\\TailRemote\\TailRemote.exe\"");
+    CHECK(buildAppLaunchCommandLine(app, false) == L"\"C:\\Program Files\\TailRemote\\TailRemote.exe\" --tray");
+
+    CHECK(!isInteractiveUserToken(nullptr));
+    CHECK(!relaunchAppForCurrentSession(L"", dir, true));
+    CHECK(!relaunchAppForCurrentSession(app, L"", true));
+    CHECK(!relaunchAppForCurrentSession(L"C:\\TailRemote-nonexistent-launch-target\\TailRemote.exe", dir, true));
+
+    // Live smoke check on current process token
+    if (detectLaunchCallerIdentity() == LaunchCallerIdentity::InteractiveUser) {
+        HANDLE curTok = nullptr;
+        CHECK(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &curTok) != FALSE);
+        CHECK(isInteractiveUserToken(curTok));
+        CloseHandle(curTok);
+    }
     return 0;
 }
 
@@ -461,6 +502,9 @@ int main() {
 
     // 6. Service install path & executable trust
     if (int rc = testServiceDirectoryTrust(); rc != 0) return rc;
+
+    // 7. Interactive user session launch boundaries
+    if (int rc = testUserSessionLaunch(); rc != 0) return rc;
 
     std::printf("PASS: test_privileged_boundaries\n");
     return 0;

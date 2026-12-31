@@ -16,6 +16,7 @@ on:
       - 'tests/media/**'
       - 'tests/macos/**'
       - 'tailrtc/**'
+      - 'tailvision/**'
       - 'linux/**'
       - 'macos/**'
       - 'shared/**'
@@ -37,6 +38,7 @@ jobs:
     outputs:
       web: ${{ steps.filter.outputs.web }}
       tailrtc: ${{ steps.filter.outputs.tailrtc }}
+      tailvision: ${{ steps.filter.outputs.tailvision }}
       linux: ${{ steps.filter.outputs.linux }}
       macos: ${{ steps.filter.outputs.macos }}
     steps:
@@ -60,6 +62,7 @@ jobs:
             {
               echo "web=true"
               echo "tailrtc=true"
+              echo "tailvision=true"
               echo "linux=true"
               echo "macos=true"
             } >> "$GITHUB_OUTPUT"
@@ -84,6 +87,7 @@ jobs:
 
           web=false
           tailrtc=false
+          tailvision=false
           linux=false
           macos=false
 
@@ -103,10 +107,12 @@ jobs:
                 ;;
               tailrtc/*)
                 tailrtc=true
+                tailvision=true
                 linux=true
                 macos=true
                 ;;
-              shared/*)
+              shared/*|tailvision/*)
+                tailvision=true
                 linux=true
                 macos=true
                 ;;
@@ -122,6 +128,7 @@ jobs:
           {
             echo "web=$web"
             echo "tailrtc=$tailrtc"
+            echo "tailvision=$tailvision"
             echo "linux=$linux"
             echo "macos=$macos"
           } >> "$GITHUB_OUTPUT"
@@ -151,6 +158,22 @@ jobs:
         env:
           WEB_E2E_CHROME: /usr/bin/google-chrome
         run: node --test tests/e2e/datachannel-recovery.test.mjs
+
+  tailvision-contract:
+    name: TailVision Contract (ASan/UBSan)
+    needs: changes
+    if: needs.changes.outputs.tailvision == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Run TailVision contract
+        run: |
+          cmake -S tailvision -B build/tailvision -DCMAKE_BUILD_TYPE=Debug \
+            -DTAILVISION_BUILD_TESTS=ON -DTAILVISION_ENABLE_SANITIZERS=ON
+          cmake --build build/tailvision --target tailvision_contract
+          ctest --test-dir build/tailvision --output-on-failure --no-tests=error
 
   tailrtc-tests:
     name: TailRTC C Unit Tests (ASan/UBSan)
@@ -196,7 +219,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             cmake ninja pkgconf libdrm wayland wayland-protocols libpipewire libei \
-            curl openssl bzip2 tar python x264 openh264
+            curl openssl bzip2 tar python x264 openh264 dbus
 
       - name: Build and test Linux host
         run: |
@@ -214,9 +237,9 @@ jobs:
             -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           cmake --build build-linux-asan --parallel --target \
-            tailremote test_proc test_tailhttp_guards test_wol test_input_xkb test_update_check test_local_auth test_serve_error_log test_tailscale test_tailscale_proxy_peer test_transfer_sanitize test_vaapi_hevc_geom test_encoder_sw test_portal_pipewire test_sway_displays test_peers_auth test_mdns test_media_clock test_cursor_hash test_host_media_wire test_transfer_export test_cli_subcommands
+            tailremote test_proc test_tailhttp_guards test_wol test_input_xkb test_update_check test_local_auth test_serve_error_log test_tailscale test_tailscale_proxy_peer test_transfer_sanitize test_vaapi_hevc_geom test_vaapi_dmabuf_import test_encoder_sw test_portal_pipewire test_panel_tray test_wayland_wheel test_direct_token_persistence test_direct_host test_direct_share test_sway_displays test_peers_auth test_mdns test_media_clock test_cursor_hash test_host_media_wire test_stylus_wire test_transfer_export test_cli_subcommands
           ctest --test-dir build-linux-asan --output-on-failure \
-            -R "^(test_proc|test_tailhttp_guards|test_wol|test_input_xkb|test_update_check|test_local_auth|test_serve_error_log|test_tailscale|test_tailscale_proxy_peer|test_transfer_sanitize|test_vaapi_hevc_geom|test_encoder_sw|test_portal_pipewire|test_sway_displays|test_peers_auth|test_mdns|test_media_clock|test_cursor_hash|test_host_media_wire|test_transfer_export|test_cli_subcommands)$"
+            -R "^(test_proc|test_tailhttp_guards|test_wol|test_input_xkb|test_update_check|test_local_auth|test_serve_error_log|test_tailscale|test_tailscale_proxy_peer|test_transfer_sanitize|test_vaapi_hevc_geom|test_vaapi_dmabuf_import|test_encoder_sw|test_portal_pipewire|test_portal_gnome|test_portal_clipboard|test_panel_tray|test_wayland_wheel|test_direct_token_persistence|test_direct_protocol|test_direct_share|test_local_key_bind|test_sway_displays|test_peers_auth|test_mdns|test_media_clock|test_cursor_hash|test_host_media_wire|test_stylus_wire|test_transfer_export|test_cli_subcommands)$"
 
   build-linux-deb:
     name: Linux Host Build, Tests & .deb (${{ matrix.arch }})

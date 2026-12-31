@@ -112,15 +112,16 @@ static void scaled_contract(const char *path) {
 static void theme_contract(const char *root) {
     const char *files[] = {"xterm", "hand2", "sb_h_double_arrow", "sb_v_double_arrow",
         "nwse-resize", "nesw-resize", "fleur", "watch", "progress",
-        "cross", "not-allowed", "grab", "grabbing"};
+        "cross", "not-allowed", "grab", "grabbing",
+        "zoom-in", "zoom-out", "context-menu", "copy", "alias", "col-resize", "row-resize"};
     tr_cursor_hash_t *table = calloc(1, sizeof(*table)); CHECK(table);
     char path[4096];
-    for (unsigned k = 0; k < 13; ++k) {
+    for (unsigned k = 0; k < TR_CURSOR_SHAPE_COUNT - 2; ++k) {
         snprintf(path, sizeof(path), "%s/%s", root, files[k]);
         CHECK(tr_cursor_hash_file(table, path, (uint8_t)(k + 2)));
     }
     unsigned checks = 0;
-    for (unsigned k = 0; k < 13; ++k) {
+    for (unsigned k = 0; k < TR_CURSOR_SHAPE_COUNT - 2; ++k) {
         snprintf(path, sizeof(path), "%s/%s", root, files[k]);
         FILE *f = fopen(path, "rb"); CHECK(f);
         CHECK(fseek(f, 0, SEEK_END) == 0); long len = ftell(f); CHECK(len > 0);
@@ -158,9 +159,11 @@ int main(int argc, char **argv) {
     snprintf(theme, sizeof(theme), "%s/Synthetic", temp); CHECK(mkdir(theme, 0700) == 0);
     snprintf(cursors, sizeof(cursors), "%s/Synthetic/cursors", temp); CHECK(mkdir(cursors, 0700) == 0);
     const char *expected[] = {"default", "none", "text", "pointer", "ew-resize", "ns-resize",
-        "nwse-resize", "nesw-resize", "move", "wait", "progress", "crosshair", "not-allowed", "grab", "grabbing"};
+        "nwse-resize", "nesw-resize", "move", "wait", "progress", "crosshair", "not-allowed", "grab", "grabbing",
+        "zoom-in", "zoom-out", "context-menu", "copy", "alias", "col-resize", "row-resize"};
     const char *aliases[] = {"left_ptr", "none", "xterm", "hand2", "sb_h_double_arrow", "sb_v_double_arrow",
-        "top_left_corner", "top_right_corner", "fleur", "watch", "left_ptr_watch", "cross", "crossed_circle", "openhand", "closedhand"};
+        "top_left_corner", "top_right_corner", "fleur", "watch", "left_ptr_watch", "cross", "crossed_circle", "openhand", "closedhand",
+        "zoom-in", "zoom-out", "context-menu", "dnd-copy", "dnd-link", "split_h", "split_v"};
     for (unsigned shape = 0; shape < TR_CURSOR_SHAPE_COUNT; ++shape) {
         CHECK(!strcmp(expected[shape], tr_cursor_shape_name((uint8_t)shape)));
         snprintf(path, sizeof(path), "%s/image-%u", cursors, shape); fixture(path, shape);

@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Raw TCP contract, security, and chaos stress suite for Linux tailhttp."""
 
+import base64
 import concurrent.futures
+import contextlib
+import http.client
+import select
+import ssl
 import hashlib
 import json
 import os
@@ -644,6 +649,89 @@ class TailHTTPContractTest(unittest.TestCase):
         )
         self.assertEqual(fd_after - fd_before, 0)
         self.assertLess(rss_delta_kb, 8192)
+
+
+class DirectTransportTest(unittest.TestCase):
+    @contextlib.contextmanager
+    def standalone(self, root):
+        env = dict(os.environ, HOME=str(root), TAILREMOTE_SETTINGS_PATH=str(root / 'settings.json'))
+        for name in ('DISPLAY', 'WAYLAND_DISPLAY', 'HYPRLAND_INSTANCE_SIGNATURE'):
+            env.pop(name, None)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        args = [HOST_BIN.with_name('tailremote'), 'up', '--direct', '--port', str(port),
+                '--token', 'A3K9M7', '--no-serve', '--web-dir', str(root / 'web')]
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE) as host:
+            try:
+                self.assertTrue(select.select([host.stdout], [], [], 10)[0])
+                self.assertTrue(host.stdout.readline())
+                yield port
+            finally:
+                host.terminate()
+                self.assertEqual(host.wait(timeout=5), 0)
+
+    def request(self, conn, path, payload=None, cookie=None, expected=200):
+        headers = {'Cookie': cookie} if cookie else {}
+        if payload is not None:
+            scheme = 'https' if isinstance(conn, http.client.HTTPSConnection) else 'http'
+            headers['Origin'] = f'{scheme}://127.0.0.1:{conn.port}'
+        conn.request('POST' if payload is not None else 'GET', path,
+                     json.dumps(payload) if payload is not None else None, headers)
+        reply = conn.getresponse()
+        body = reply.read()
+        self.assertEqual(reply.status, expected, (path, body))
+        return body, reply.getheader('Set-Cookie')
+
+    def test_direct_transport_and_persistent_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'web').mkdir()
+            asset = make_payload(320000)
+            (root / 'web' / 'test.js').write_bytes(asset)
+            with self.standalone(root) as port:
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1', port, timeout=5)) as c:
+                    info = json.loads(self.request(c, '/api/auth-info')[0])
+                    self.assertEqual(info['methods'], ['code', 'credential'])
+                    self.assertRegex(info['hostKey'], '^[A-Za-z0-9_-]{43}$')
+                    self.assertTrue(info['deviceId'])
+                    self.request(c, '/api/pair-request', {'name': 'Test', 'platform': 'Linux'}, expected=409)
+                    self.request(c, '/api/auth', {'token': 'A3K9M7'}, expected=401)
+                    self.request(c, '/api/device', cookie='tr_auth=A3K9M7', expected=401)
+                    self.request(c, '/api/device', cookie='tr_sess=A3K9M7', expected=401)
+                    self.request(c, '/T/pair', expected=302)
+                    for path in ['/t/A3K9M7', '/T/A3K9M7?id=' + info['deviceId'] + '&k=' + info['hostKey']]:
+                        _, cookie = self.request(c, path, expected=302)
+                        self.assertRegex(cookie, r'^tr_sess=[0-9a-f]{64}; Path=/; HttpOnly; SameSite=Strict$')
+                        self.request(c, '/api/device', cookie=cookie.split(';')[0])
+                for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+                    ctx = ssl._create_unverified_context()
+                    ctx.minimum_version = ctx.maximum_version = version
+                    ctx.set_ciphers('ECDHE-ECDSA-AES128-GCM-SHA256')
+                    ctx.set_ecdh_curve('prime256v1')
+                    client = http.client.HTTPSConnection('127.0.0.1', port, timeout=5, context=ctx)
+                    with contextlib.closing(client) as c:
+                        c.connect()
+                        cert = c.sock.getpeercert(binary_form=True)
+                        public = subprocess.check_output(
+                            ['openssl', 'x509', '-inform', 'DER', '-pubkey', '-noout'], input=cert)
+                        der = subprocess.check_output(
+                            ['openssl', 'pkey', '-pubin', '-outform', 'DER'], input=public)
+                        key = base64.urlsafe_b64encode(hashlib.sha256(der).digest()).decode().rstrip('=')
+                        self.assertEqual(key, info['hostKey'])
+                        self.assertEqual(json.loads(self.request(c, '/api/auth-info')[0]), info)
+                        _, cookie = self.request(c, '/api/auth', {'method': 'code', 'code': 'A3K9M7'})
+                        self.assertRegex(cookie, r'^tr_sess=[0-9a-f]{64}; Path=/; HttpOnly; SameSite=Strict; Secure$')
+                        for path in ['/api/device', '/api/status']:
+                            data = json.loads(self.request(c, path, cookie=cookie.split(';')[0])[0])
+                            self.assertEqual(data['deviceId'], info['deviceId'])
+                            self.assertEqual(data['hostKey'], info['hostKey'])
+                        self.assertEqual(self.request(c, '/test.js')[0], asset)
+            self.assertEqual((root / 'direct.pem').stat().st_mode & 0o777, 0o600)
+            self.assertEqual((root / 'settings.json').stat().st_mode & 0o777, 0o600)
+            with self.standalone(root) as port:
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1', port, timeout=5)) as c:
+                    self.assertEqual(json.loads(self.request(c, '/api/auth-info')[0]), info)
 
 
 if __name__ == '__main__':

@@ -275,11 +275,16 @@ static bool is_exec_non_dir(const char *path) {
 }
 
 bool tr_proc_find_in_path(const char *cmd) {
-    if (!cmd || !cmd[0]) {
-        return false;
-    }
+    char full[PATH_MAX];
+    return tr_proc_resolve_in_path(cmd, full, sizeof(full));
+}
+
+bool tr_proc_resolve_in_path(const char *cmd, char *full, size_t cap) {
+    if (!cmd || !cmd[0] || !full || cap == 0) return false;
     if (strchr(cmd, '/') != NULL) {
-        return is_exec_non_dir(cmd);
+        if (strlen(cmd) >= cap) return false;
+        strcpy(full, cmd);
+        return is_exec_non_dir(full);
     }
 
     const char *path_env = getenv("PATH");
@@ -287,7 +292,6 @@ bool tr_proc_find_in_path(const char *cmd) {
         return false;
     }
 
-    char full[PATH_MAX];
     const char *p = path_env;
     for (;;) {
         const char *colon = strchr(p, ':');
@@ -297,9 +301,9 @@ bool tr_proc_find_in_path(const char *cmd) {
             dir = ".";
             dlen = 1;
         }
-        int n = snprintf(full, sizeof(full), "%.*s/%s", (int)dlen, dir, cmd);
-        if (n > 0 && (size_t)n < sizeof(full) && is_exec_non_dir(full)) {
-            return true;
+        if (dlen < cap && dlen <= INT_MAX) {
+            int n = snprintf(full, cap, "%.*s/%s", (int)dlen, dir, cmd);
+            if (n > 0 && (size_t)n < cap && is_exec_non_dir(full)) return true;
         }
         if (!colon) {
             break;
@@ -328,18 +332,20 @@ static void terminate_and_reap(pid_t pid) {
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
 }
 
-int tr_proc_capture_cancellable(const char *const *argv,
-                                int timeout_ms,
-                                size_t max_bytes,
-                                bool merge_stderr,
-                                const atomic_bool *stop_flag,
-                                char **out_buf,
-                                size_t *out_len,
-                                int *out_exit_code) {
+static int proc_capture_impl(const char *exec_path,
+                             const char *const *argv,
+                             int timeout_ms,
+                             size_t max_bytes,
+                             bool merge_stderr,
+                             const atomic_bool *stop_flag,
+                             char **out_buf,
+                             size_t *out_len,
+                             int *out_exit_code) {
     if (out_buf) *out_buf = NULL;
     if (out_len) *out_len = 0;
     if (out_exit_code) *out_exit_code = -1;
     if (!argv || !argv[0] || !argv[0][0]) return -1;
+    if (exec_path && !exec_path[0]) return -1;
     if (stop_flag && atomic_load(stop_flag)) return -1;
 
     if (timeout_ms <= 0) timeout_ms = TR_PROC_DEFAULT_TIMEOUT_MS;
@@ -379,7 +385,11 @@ int tr_proc_capture_cancellable(const char *const *argv,
             _exit(126);
         }
         tr_proc_close_fds_except(3, epfd[1], fd_upper);
-        execvp(argv[0], (char *const *)argv);
+        if (exec_path) {
+            execv(exec_path, (char *const *)argv);
+        } else {
+            execvp(argv[0], (char *const *)argv);
+        }
         tr_proc_write_err_fd(epfd[1], errno ? errno : ENOENT);
         close(epfd[1]);
         _exit(127);
@@ -536,6 +546,18 @@ int tr_proc_capture_cancellable(const char *const *argv,
     return 0;
 }
 
+int tr_proc_capture_cancellable(const char *const *argv,
+                                int timeout_ms,
+                                size_t max_bytes,
+                                bool merge_stderr,
+                                const atomic_bool *stop_flag,
+                                char **out_buf,
+                                size_t *out_len,
+                                int *out_exit_code) {
+    return proc_capture_impl(NULL, argv, timeout_ms, max_bytes, merge_stderr,
+                             stop_flag, out_buf, out_len, out_exit_code);
+}
+
 int tr_proc_capture(const char *const *argv,
                     int timeout_ms,
                     size_t max_bytes,
@@ -543,7 +565,25 @@ int tr_proc_capture(const char *const *argv,
                     char **out_buf,
                     size_t *out_len,
                     int *out_exit_code) {
-    return tr_proc_capture_cancellable(argv, timeout_ms, max_bytes, merge_stderr,
-                                       NULL, out_buf, out_len, out_exit_code);
+    return proc_capture_impl(NULL, argv, timeout_ms, max_bytes, merge_stderr,
+                             NULL, out_buf, out_len, out_exit_code);
+}
+
+int tr_proc_capture_exec(const char *exec_path,
+                         const char *const *argv,
+                         int timeout_ms,
+                         size_t max_bytes,
+                         bool merge_stderr,
+                         char **out_buf,
+                         size_t *out_len,
+                         int *out_exit_code) {
+    if (!exec_path || !exec_path[0]) {
+        if (out_buf) *out_buf = NULL;
+        if (out_len) *out_len = 0;
+        if (out_exit_code) *out_exit_code = -1;
+        return -1;
+    }
+    return proc_capture_impl(exec_path, argv, timeout_ms, max_bytes, merge_stderr,
+                             NULL, out_buf, out_len, out_exit_code);
 }
 

@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static void handle(tailhttp_conn_t *conn, const tailhttp_req_t *req, void *ctx) {
+static void handle(tailhttp_conn_t *conn, tailhttp_req_t *req, void *ctx) {
     tr_transfer_download(ctx, conn, req);
 }
 static void request(uint16_t port, const char *token, int status, const char *body) {
@@ -42,6 +42,10 @@ static uint8_t *encode_frame(tr_transfer_t *t, const char *mime, const char *dat
     return tr_transfer_encode_clipboard(t, mime, (const uint8_t *)data, strlen(data), len);
 }
 
+#ifdef TR_TEST_CLIPBOARD_POLL
+void test_clipboard_poll(const char *dir);
+#endif
+
 int main(void) {
     char dir[] = "/tmp/tr-export-XXXXXX";
     assert(mkdtemp(dir));
@@ -53,7 +57,8 @@ int main(void) {
     const uint8_t text[] = {0x12, 0, 5, 0, 0, 0, 'h','e','l','l','o'};
     assert(len == sizeof(text) && !memcmp(frame, text, len)); free(frame);
     frame = encode_frame(t, "text/plain", "", &len);
-    assert(len == 1 && frame[0] == 0x15); free(frame);
+    const uint8_t empty[] = {0x12, 0, 0, 0, 0, 0};
+    assert(len == sizeof(empty) && !memcmp(frame, empty, len)); free(frame);
     char path[1024], uri[1200];
     snprintf(path, sizeof(path), "%s/file.txt", dir);
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
@@ -97,6 +102,9 @@ int main(void) {
     assert(len == 1 && frame[0] == 0x15); free(frame);
     tr_transfer_destroy(t);
     unlink(path);
+#ifdef TR_TEST_CLIPBOARD_POLL
+    test_clipboard_poll(dir);
+#endif
     char cleanup[1200];
     snprintf(cleanup, sizeof(cleanup), "%s/.cache/tailremote/drops", dir); rmdir(cleanup);
     snprintf(cleanup, sizeof(cleanup), "%s/.cache/tailremote", dir); rmdir(cleanup);

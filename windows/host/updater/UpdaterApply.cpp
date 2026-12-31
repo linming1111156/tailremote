@@ -4,6 +4,7 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "ProtectedFs.h"
+#include "process/UserSessionLaunch.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <bcrypt.h>
@@ -195,9 +196,24 @@ bool stopTailRemoteServiceIfRunning() {
 void startTailRemoteService() {
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!scm) return;
-    SC_HANDLE svc = OpenServiceW(scm, L"TailRemote", SERVICE_START);
+    SC_HANDLE svc = OpenServiceW(scm, L"TailRemote", SERVICE_START | SERVICE_QUERY_STATUS);
     if (svc) {
-        StartServiceW(svc, 0, nullptr);
+        const BOOL started = StartServiceW(svc, 0, nullptr);
+        const DWORD err = started ? ERROR_SUCCESS : GetLastError();
+        if (started || err == ERROR_SERVICE_ALREADY_RUNNING) {
+            SERVICE_STATUS_PROCESS ssp{};
+            DWORD needed = 0;
+            for (int i = 0; i < 40; ++i) {
+                if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO,
+                                         reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed)) {
+                    if (ssp.dwCurrentState == SERVICE_RUNNING ||
+                        ssp.dwCurrentState == SERVICE_STOPPED) {
+                        break;
+                    }
+                }
+                Sleep(250);
+            }
+        }
         CloseServiceHandle(svc);
     }
     CloseServiceHandle(scm);
@@ -644,18 +660,8 @@ int runApplyUpdate(const std::vector<std::wstring>& args) {
 
     if (serviceWasRunning) {
         startTailRemoteService();
-        if (relaunchPanel) {
-            auto hostExe = fs::join(targetDir, L"TailRemote.exe");
-            if (fs::exists(hostExe))
-                ShellExecuteW(nullptr, L"open", hostExe.c_str(), L"--panel", targetDir.c_str(), SW_SHOWNORMAL);
-        }
-    } else {
-        auto hostExe = fs::join(targetDir, L"TailRemote.exe");
-        if (fs::exists(hostExe)) {
-            ShellExecuteW(nullptr, L"open", hostExe.c_str(), relaunchPanel ? nullptr : L"--tray",
-                          targetDir.c_str(), SW_SHOWNORMAL);
-        }
     }
+    relaunchAppForCurrentSession(fs::join(targetDir, L"TailRemote.exe"), targetDir, relaunchPanel);
 
     // Best-effort cleanup of staging directory
     auto parent = fs::parentPath(sourceDir);

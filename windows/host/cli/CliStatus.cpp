@@ -57,14 +57,10 @@ std::string windowsVersionString() {
 
 } // namespace
 
-int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
+std::vector<std::string> collectStatusActions(const JsonDoc& statusDoc) {
     auto status = statusDoc.root();
-    std::string url = status.str("url");
-    std::string netErr = status.str("networkError");
-    auto updateObj = status["update"];
-    std::string version = updateObj.str("current");
-    if (version.empty()) version = updateObj.str("currentVersion");
-    std::string availableVersion = updateObj.str("available");
+    const std::string url = status.str("url");
+    const std::string netErr = status.str("networkError");
     auto displays = status["displays"];
     auto directObj = status["direct"];
     const bool directEnabled = directObj.boolean("enabled", false);
@@ -74,7 +70,7 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
 
     std::vector<std::string> actions;
     if (url.empty() && !directReady) {
-        if (directEnabled && !directErr.empty()) {
+        if (!directErr.empty()) {
             actions.push_back(directErr);
         } else {
             actions.push_back(netErr.empty() ? "Connect Tailscale and enable HTTPS on your tailnet." : netErr);
@@ -83,6 +79,21 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     if (!displays.isArray() || displays.size() == 0) {
         actions.push_back("No active display detected. Connect or enable a display to share this PC.");
     }
+    return actions;
+}
+
+int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
+    auto status = statusDoc.root();
+    std::string url = status.str("url");
+    auto updateObj = status["update"];
+    std::string version = updateObj.str("current");
+    if (version.empty()) version = updateObj.str("currentVersion");
+    std::string availableVersion = updateObj.str("available");
+    auto displays = status["displays"];
+    auto directObj = status["direct"];
+    const bool directEnabled = directObj.boolean("enabled", false);
+
+    const std::vector<std::string> actions = collectStatusActions(statusDoc);
     const bool ready = actions.empty();
     std::vector<std::string> hints;
     {
@@ -155,6 +166,7 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
         }
         std::fprintf(stdout, "Host:     %s\n", hostLine.c_str());
     }
+    std::fprintf(stdout, "TailVision: %s\n", status.boolean("supportsQualityMode", false) ? "on" : "off");
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {

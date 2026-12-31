@@ -12,6 +12,7 @@
 #include <vector>
 
 struct IMFTransform;
+struct IMFMediaType;
 struct IMFSample;
 struct IMFMediaBuffer;
 struct IMFMediaEventGenerator;
@@ -22,6 +23,8 @@ struct IMFDXGIDeviceManager;
 struct ICodecAPI;
 
 namespace tv {
+
+bool tailVisionEnabled();
 enum class VideoCodec { H264, H265 };
 
 struct EncodedPacket {
@@ -66,14 +69,17 @@ private:
         ComPtr<IMFMediaEventGenerator> events;
         ComPtr<IMFShutdown> shutdown;
         ComPtr<IMFDXGIDeviceManager> dxgiManager;
+        ComPtr<IMFMediaType> configuredOutType;
         ComPtr<IMFSample> outSample;
         ComPtr<IMFMediaBuffer> outBuffer;
         DWORD outBufferCap = 0;
         DWORD outStreamId = 0;
         DWORD outBufferSize = 0;
+        bool hevc = false;
+        bool hdr = false;
         bool providesSamples = false;
 
-        std::timed_mutex mftMutex;
+        std::mutex mftMutex;
         std::mutex stateMutex;
         std::condition_variable stateCv;
         std::mutex callbackMutex;
@@ -82,22 +88,24 @@ private:
         int activeInvokes = 0;
         int inputCredits = 0;
         int pendingOutputs = 0;
+        int consecutiveStreamChanges = 0;
         bool drainComplete = false;
         bool hasAsyncError = false;
-        bool timedOut = false;
+        bool streaming = false;
         bool mftShutDown = false;
         std::string asyncErrorMsg;
         PtsEntry ptsRing[64]{};
         size_t ptsWrite = 0;
 
         ~AsyncState();
-        void shutdownMftLocked(bool sentEndOfStream);
+        void shutdownMftLocked();
     };
 
     static bool requireHr(HRESULT hr, const char* op, std::string* err);
     static void setCodecU32(ICodecAPI* api, const GUID& prop, UINT32 val);
     static bool createDxgiSurfaceBuffer(ID3D11Texture2D* tex, ComPtr<IMFMediaBuffer>& buffer, std::string* err);
-    static bool drainOutput(AsyncState& st, std::string* err, bool* producedOut = nullptr);
+    static bool reconfigureOutputType(AsyncState& st, std::string* err);
+    static bool drainOutput(AsyncState& st, bool async, std::string* err, bool* producedOut = nullptr);
     static void recordAsyncError(AsyncState& st, HRESULT hr, const char* op);
     static void onAsyncEvent(const std::shared_ptr<AsyncState>& st, IMFAsyncCallback* self, IMFAsyncResult* result);
     bool startAsyncEvents(std::string* err);
@@ -162,14 +170,14 @@ private:
     bool software_ = false;
     bool hdr_ = false;
     bool vbrRateControl_ = false;
-    bool nvencVbr_ = false;
 };
 
 std::vector<std::string> encoders(UINT vendor, VideoCodec codec = VideoCodec::H264);
 std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, VideoCodec codec, int fps, int bitrate,
                                       std::string& implementation, const std::vector<std::string>& failed,
                                       std::string* err = nullptr,
-                                      H264Profile h264Profile = H264Profile::Baseline, bool hdr = false);
+                                      H264Profile h264Profile = H264Profile::Baseline, bool hdr = false,
+                                      bool keepLocal = false);
 std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec codec, int fps, int bitrate,
                                                std::string& implementation, const std::vector<std::string>& failed,
                                                std::string* err = nullptr,

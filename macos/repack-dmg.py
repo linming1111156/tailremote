@@ -12,8 +12,9 @@ import zlib
 
 ENTRY = struct.Struct('>IIQQQQ')
 ULMO = 0x80000008
+MAX_ULMO_SECTORS = 2048
 PRESETS = {
-    'code': ['--arm64', '--lzma2=preset=6e,dict=2MiB,lc=2,lp=2,pb=2,mf=bt2,nice=273,depth=64'],
+    'code': ['--arm64', '--lzma2=preset=6e,dict=1MiB,lc=2,lp=2,pb=2,mf=bt2,nice=273,depth=64'],
     'data': ['--lzma2=preset=6e,dict=1MiB,lc=2,lp=0,pb=2,mf=bt2,nice=48,depth=1024'],
     'meta': ['--lzma2=preset=6e,dict=1MiB,lc=0,lp=0,pb=1'],
 }
@@ -100,12 +101,10 @@ def repack(path, executable):
         raise ValueError('Expected two adjacent main payloads containing the instruction boundary')
     a[3] = boundary - a[2]
     b[2], b[3] = boundary, end - boundary
-    replacements = {
-        first: compress(disk[a[2] * 512:boundary * 512], 'code'),
-        second: compress(disk[boundary * 512:end * 512], 'data'),
-    }
+    split_presets = {first: 'code', second: 'data'}
+    replacements = {}
     for i, entry in enumerate(entries):
-        if entry[0] == ULMO and entry[5] and i not in replacements:
+        if entry[0] == ULMO and entry[5] and i not in split_presets:
             candidate = compress(disk[entry[2] * 512:(entry[2] + entry[3]) * 512], 'meta')
             if len(candidate) < entry[5]:
                 replacements[i] = candidate
@@ -113,6 +112,18 @@ def repack(path, executable):
     runs = []
     for i, entry in enumerate(entries):
         kind, comment, start, sectors, data_offset, length = entry
+        if i in split_presets:
+            preset = split_presets[i]
+            cursor = start
+            remaining = sectors
+            while remaining > 0:
+                chunk = min(remaining, MAX_ULMO_SECTORS)
+                payload = compress(disk[cursor * 512:(cursor + chunk) * 512], preset)
+                runs.append([kind, comment, cursor, chunk, len(fork), len(payload)])
+                fork.extend(payload)
+                cursor += chunk
+                remaining -= chunk
+            continue
         if length:
             payload = replacements.get(i, image[data_offset:data_offset + length])
             data_offset = len(fork)

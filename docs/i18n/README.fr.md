@@ -54,9 +54,9 @@ Ou, si vous préférez la méthode traditionnelle :
 
 | Plateforme | Prérequis | Téléchargement direct |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,50 Mo) · [Miroir R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,53 Mo) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Miroir R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0,32 Mo) · [Matrice de support](../../linux/README.md) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,57 Mo) · [Miroir R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,56 Mo) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Miroir R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0,36 Mo) · [Matrice de support](../../linux/README.md) |
 
 1. **Installez l'hôte** sur la machine à contrôler - sur macOS, glissez **TailRemote.app** dans `/Applications` et accordez **Enregistrement de l'écran** et **Accessibilité** ; sur Windows, lancez le programme d'installation autonome (voir [windows/README.md](../../windows/README.md)) ; sur Linux (Wayland), installez le paquet `.pkg.tar.zst` ou `.deb` et activez `tailremote-host.service` (voir [linux/README.md](../../linux/README.md) pour la matrice de support complète).
 2. **Activez les certificats HTTPS** (*HTTPS Certificates*) dans votre [console Tailscale](https://login.tailscale.com/admin/dns) - ou basculez TailRemote en mode **LAN / VPN** pour les réseaux locaux, Headscale, NetBird, ZeroTier ou une configuration WireGuard personnalisée.
@@ -102,24 +102,44 @@ Ou, si vous préférez la méthode traditionnelle :
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="Architecture P2P sans relais de TailRemote : tout navigateur se connecte directement à l'hôte macOS, Windows ou Linux en WebRTC DTLS/SRTP via Tailscale WireGuard ou LAN sans serveur cloud" />
-</picture>
-<br /><br />
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />
-  <img src="../assets/stack-dark.svg" width="900" alt="Pile logicielle native sans framework de TailRemote : capture ScreenCaptureKit, DXGI et Wayland/PipeWire ; encodage matériel HEVC VideoToolbox, NVENC/AMF/QSV et VA-API ; et TailRTC maison sans Electron ni Qt" />
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/architecture-light.svg" />
+  <img src="../assets/architecture-dark.svg" width="900" alt="Architecture de TailRemote des hôtes natifs aux clients web et natifs" />
 </picture>
 </div>
 
 <br />
 
-- **Moteur WebRTC maison en C pur (`TailRTC`)** - Remplace le lourd `libwebrtc` de Google par une pile C11 compacte ([`tailrtc/`](../../tailrtc/README.md)) gérant l'encodage matériel HEVC/H.264 (`VideoToolbox`, NVENC, AMF, QuickSync, VA-API), l'audio Opus (`AudioToolbox` Apple sur macOS, `TailOpus` intégré sur Windows et Linux), le contrôle de congestion et les canaux de données. Réduit le `.dmg` macOS signé à **`0,50 Mo`**.
-- **Hôtes natifs sans framework** - Écrits directement sur les API système : AppKit pur et `Network.framework` sur macOS, Win32/Direct2D pur et Winsock2 sur Windows (programme d'installation de `0,53 Mo`), et sur Linux interface Hub native Wayland en C11 pur, audio PipeWire, capture et entrée Wayland/portail, presse-papiers, réveil d'écran automatique avec blocage de mise en veille et Wake-on-LAN ([linux/README.md](../../linux/README.md)). Sans WebView, FFmpeg ni DLL tierce.
-- **Pensé pour le bureau et le tactile** - Ouvre une fenêtre d'application sans bordure sur macOS et Windows, ou l'interface Hub native Wayland sur Linux ; sur mobile et tablette, ajoute un curseur local fluide, des contrôles tactiles flottants avec glisser-déposer à une main, des touches modificatrices adaptées à l'OS (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`), les modes de flux **`Maxxing`** / **`Éco. données`** et le transfert de fichiers en 3 zones (**Téléchargements**, **Bureau**, **Presse-papiers**).
-- **Écrans virtuels et déverrouillage à distance** - Écrans virtuels Retina HiDPI natifs sur Mac sans écran, pilote VDD open source en 1 clic avec vérification SHA-256 sur Windows, écrans virtuels natifs sur Linux (Hyprland, Sway, GNOME et KDE Plasma 6), et léger service local `SMAppService` LaunchDaemon / Windows Service pour l'écran de verrouillage et l'UAC.
+<details>
+<summary>Afficher la version texte de l’architecture de TailRemote</summary>
+
+| Hôte natif | Langage, interface, capture, codecs, écrans et réseau |
+| --- | --- |
+| macOS | Swift · AppKit · ScreenCaptureKit · VideoToolbox · AudioToolbox · CGVirtualDisplay · `Network.framework` |
+| Windows | C++ · Win32/Direct2D · DXGI/WGC · WMF/NVENC/AMF/QSV · WASAPI · `TailOpus` · VDD signé · Winsock2 |
+| Linux | C11 · Wayland Hub + zone de notification SNI · Wayland/PipeWire/Portal · VA-API/NVENC · `TailOpus` · POSIX sockets |
+
+**Pipeline multimédia en boucle fermée**
+
+Images brutes → `TailVision` ↔ Encodeur matériel (HEVC / H.264 / Main10 HDR) ↔ `TailRTC`
+
+- **`TailVision`** suit l’activité à l’écran et ajuste en continu la qualité selon la bande passante disponible et la charge GPU, en apprenant de la taille encodée et de l’erreur visuelle de chaque image.
+- **[`TailRTC`](../../tailrtc/README.md)** est une pile WebRTC en C11 pur prenant en charge ICE/STUN, DTLS 1.2, SRTP, le contrôle de congestion TWCC/GCC, les DataChannels SCTP binaires (`0x01..0x16`) et Audio RED.
+- **`TailHTTP`** sert l’interface web embarquée et la signalisation en HTTP/1.1 sans aucune dépendance externe. En mode direct, il inspecte le premier octet sur le port `7444` pour gérer TLS et HTTP sur un seul port, autorise les clients par validation en un geste sur l’hôte ou via un code à 6 caractères, émet des cookies de session aléatoires et permet de révoquer les appareils de confiance à tout moment.
+- **P2P sans relais** achemine les médias directement en UDP. Avec Tailscale, les sessions passent par WireGuard et basculent automatiquement les médias sur le réseau local dès qu’un chemin LAN direct existe ; le mode direct fonctionne sur votre LAN ou VPN.
+- **Interface web embarquée** sans installation ni alerte de certificat dans le navigateur, avec décodage matériel WebRTC, curseur local à 120 images/s, gestes tactiles et transfert de fichiers par glisser-déposer.
+- **Clients natifs avec épinglage TLS** pour iOS/iPadOS, Android, bureau et Steam Deck.
+
+</details>
+
+<br />
+
+- **WebRTC maison en C11 pur (`TailRTC`) et moteur de qualité d’image `TailVision`** - Remplace le lourd `libwebrtc` de Google par une pile compacte en C11 pur ([`tailrtc/`](../../tailrtc/README.md)) gérant la vidéo matérielle HEVC/H.264 (`VideoToolbox`, NVENC, AMF, QuickSync, VA-API), l’audio Opus (`AudioToolbox` Apple sur macOS, `TailOpus` intégré sur Windows et Linux), le contrôle de congestion et les canaux de données, réduisant le `.dmg` macOS signé à **`0,57 Mo`**. En amont de l’encodeur GPU, `TailVision` régule la qualité en boucle fermée en C11 pur pour garder le texte net et le défilement fluide avec moins de bande passante, même sur connexion dégradée. [Fonctionnement de TailVision](https://lewiso.com/writing/tailvision-for-human-eyes)
+- **Hôtes natifs sans framework** - Écrits directement sur les API natives du système : AppKit pur et `Network.framework` sur macOS, Win32/Direct2D pur et Winsock2 sur Windows (programme d’installation de `0,56 Mo`), et sous Linux un Wayland Hub en C11 pur avec zone de notification SNI, audio PipeWire, capture et entrée Wayland/Portal, presse-papiers via Desktop Portal, réveil d’écran automatique avec blocage de mise en veille et Wake-on-LAN ([linux/README.md](../../linux/README.md)). Sans Electron, Qt, WebView, FFmpeg ni DLL tierce.
+- **Approbation en un geste en réseau direct et TLS/HTTP sur le port `7444`** - `TailHTTP` sert TLS et HTTP sur le même port `7444` sans dépendance externe, en associant validation en un geste sur l’hôte et code à 6 caractères, cookies de session aléatoires et révocation instantanée des appareils. Les navigateurs se connectent sans alerte de certificat, les clients natifs imposent l’épinglage TLS et les sessions Tailnet basculent automatiquement les médias sur le LAN direct lorsque les deux appareils partagent le même réseau local.
+- **Pensé pour le bureau et le tactile** - S’ouvre en fenêtre d’application sans bordure sur macOS et Windows, ou via le Wayland Hub natif sous Linux, avec barre supérieure déplaçable et curseur local à 120 images/s ; sur mobile et tablette, ajoute des contrôles tactiles flottants avec appui long pour clic droit et glisser-déposer à une main, des touches modificatrices adaptées à l’OS (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`), les modes de flux **`Maxxing`** / **`Éco. données`** et le transfert de fichiers par glisser-déposer (**Téléchargements**, **Bureau**, **Presse-papiers**).
+- **Écrans virtuels et déverrouillage à distance** - Crée des écrans virtuels HiDPI natifs sur Mac sans écran, installe en 1 clic un pilote d’écran virtuel (VDD) signé sur Windows, gère les écrans virtuels natifs sous Linux (Hyprland, Sway, GNOME et KDE Plasma 6) et inclut un service local optionnel en arrière-plan pour déverrouiller l’écran de verrouillage (Ctrl+Alt+Del), répondre aux invites UAC et contrôler les applications élevées comme le Gestionnaire des tâches.
+- **Conçu pour les cas limites réels** - Presse-papiers bidirectionnel et transfert de fichiers en glisser-déposer en streaming direct P2P sans relais cloud, mappage précis multi-écrans à DPI mixte, prise en charge complète des IME CJK et des raccourcis multi-OS, bascule automatique en encodage logiciel H.264 sur hôtes anciens ou sans GPU, et contrôle de congestion TWCC avec reconnexion automatique sur Wi-Fi ou réseau mobile dégradé.
 
 <br />
 
@@ -141,7 +161,8 @@ tailremote stop                                            # Arrêter l'hôte (L
 <br />
 
 ```sh
-# macOS (Swift 5.10+ / Xcode Command Line Tools)
+# macOS (Swift 5.10+ / Xcode Command Line Tools + CMake)
+./tailrtc/scripts/build_mbedtls_min.sh
 ./macos/install.sh
 open ~/Applications/TailRemote.app
 

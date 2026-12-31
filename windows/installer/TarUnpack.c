@@ -2,6 +2,13 @@
 
 #define TR_TAR_MAX_PATH_BYTES 4096u
 #define TR_TAR_MAX_WIDE_PATH  4096u
+#define TR_TAR_BLOCK_SIZE  512u
+#define TR_TAR_SIZE_OFFSET 124u
+#define TR_TAR_TYPE_OFFSET 156u
+#define TR_TAR_PREF_OFFSET 345u
+#define TR_TAR_PREF_MAX    155u
+#define TR_TAR_NAME_MAX    100u
+#define TR_TAR_BLOCK_MASK  (TR_TAR_BLOCK_SIZE - 1u)
 
 typedef struct TrTarScratch {
     char paxPath[TR_TAR_MAX_PATH_BYTES + 1u];
@@ -24,11 +31,18 @@ static size_t wide_len(const wchar_t *s) {
     return n;
 }
 
-static int wide_cat_checked(wchar_t *dst, size_t cap, const wchar_t *src) {
-    size_t d = wide_len(dst);
-    size_t i = 0;
+int TrWideCatChecked(wchar_t *dst, size_t cap, const wchar_t *src) {
+    if (!dst || !src || cap == 0u) return 0;
+    size_t d = 0u;
+    while (d < cap && dst[d]) ++d;
+    if (d >= cap) return 0;
+    size_t start = d;
+    size_t i = 0u;
     while (src[i]) {
-        if (d + 1u >= cap) return 0;
+        if (d + 1u >= cap) {
+            dst[start] = 0;
+            return 0;
+        }
         dst[d++] = src[i++];
     }
     dst[d] = 0;
@@ -68,8 +82,9 @@ static int is_reserved_dos_name(const wchar_t *seg, int len) {
             break;
         }
     }
-    if (baseLen < 3 || baseLen > 4) return 0;
-    wchar_t up[4];
+    while (baseLen > 0 && seg[baseLen - 1] == L' ') --baseLen;
+    if (baseLen < 3 || baseLen > 7) return 0;
+    wchar_t up[7];
     for (int i = 0; i < baseLen; ++i) {
         wchar_t c = seg[i];
         up[i] = (c >= L'a' && c <= L'z') ? (wchar_t)(c - L'a' + L'A') : c;
@@ -81,9 +96,21 @@ static int is_reserved_dos_name(const wchar_t *seg, int len) {
             (up[0] == L'N' && up[1] == L'U' && up[2] == L'L')) {
             return 1;
         }
-    } else if (baseLen == 4 && up[3] >= L'1' && up[3] <= L'9') {
+    } else if (baseLen == 4 &&
+               ((up[3] >= L'1' && up[3] <= L'9') ||
+                up[3] == 0x00B2 || up[3] == 0x00B3 || up[3] == 0x00B9)) {
         if ((up[0] == L'C' && up[1] == L'O' && up[2] == L'M') ||
             (up[0] == L'L' && up[1] == L'P' && up[2] == L'T')) {
+            return 1;
+        }
+    } else if (baseLen == 6) {
+        if (up[0] == L'C' && up[1] == L'O' && up[2] == L'N' &&
+            up[3] == L'I' && up[4] == L'N' && up[5] == L'$') {
+            return 1;
+        }
+    } else if (baseLen == 7) {
+        if (up[0] == L'C' && up[1] == L'O' && up[2] == L'N' &&
+            up[3] == L'O' && up[4] == L'U' && up[5] == L'T' && up[6] == L'$') {
             return 1;
         }
     }
@@ -93,6 +120,7 @@ static int is_reserved_dos_name(const wchar_t *seg, int len) {
 static int sanitize_rel_utf8(const char *raw, size_t rawLen, wchar_t *wideBuf, size_t wideCap,
                              wchar_t *out, size_t outCap) {
     if (!raw || rawLen == 0 || rawLen > TR_TAR_MAX_PATH_BYTES) return 0;
+    if (!wideBuf || wideCap < 2u || !out || outCap < 2u) return 0;
     if (raw[0] == '/' || raw[0] == '\\') return 0;
     for (size_t k = 0; k < rawLen; ++k) {
         if (raw[k] == 0) return 0;
@@ -110,7 +138,7 @@ static int sanitize_rel_utf8(const char *raw, size_t rawLen, wchar_t *wideBuf, s
         int start = i;
         while (i < wn && wideBuf[i] != L'/' && wideBuf[i] != L'\\') {
             wchar_t c = wideBuf[i];
-            if (c == 0 || c < 0x20 || c == L':' || c == L'<' || c == L'>' ||
+            if (c == 0 || c < 0x20 || c == 0x7F || c == L':' || c == L'<' || c == L'>' ||
                 c == L'"' || c == L'|' || c == L'?' || c == L'*') {
                 return 0;
             }
@@ -137,7 +165,9 @@ static int ensure_dir_single(const wchar_t *path, DWORD *winErrOut) {
     DWORD err = GetLastError();
     if (err == ERROR_ALREADY_EXISTS) {
         DWORD attr = GetFileAttributesW(path);
-        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) return 1;
+        if (attr != INVALID_FILE_ATTRIBUTES &&
+            (attr & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+            (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return 1;
     }
     if (winErrOut) *winErrOut = err;
     return 0;
@@ -159,7 +189,7 @@ static int ensure_parent_dirs(wchar_t *path, size_t startOffset, DWORD *winErrOu
 
 int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir, DWORD *winErrOut) {
     if (winErrOut) *winErrOut = 0;
-    if (!data || !stageDir || !stageDir[0]) return 0;
+    if (!data || size < TR_TAR_BLOCK_SIZE || !stageDir || !stageDir[0]) return 0;
 
     HANDLE heap = GetProcessHeap();
     TrTarScratch *sc = (TrTarScratch *)HeapAlloc(heap, HEAP_ZERO_MEMORY, sizeof(TrTarScratch));
@@ -178,26 +208,30 @@ int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir
     uint64_t paxSize = 0;
     size_t gnuNameLen = 0;
     int ok = 1;
+    int sawZeroBlock = 0;
 
-    while (off + 512u <= size) {
+    while (off + TR_TAR_BLOCK_SIZE <= size) {
         const uint8_t *hdr = data + off;
         int allZero = 1;
-        for (int i = 0; i < 512; ++i) {
+        for (size_t i = 0; i < TR_TAR_BLOCK_SIZE; ++i) {
             if (hdr[i] != 0) {
                 allZero = 0;
                 break;
             }
         }
-        if (allZero) break;
+        if (allZero) {
+            sawZeroBlock = 1;
+            break;
+        }
 
         uint64_t entryLen = 0;
-        if (!parse_tar_num(hdr + 124, 12, &entryLen) || entryLen > UINT64_MAX - 511u) {
+        if (!parse_tar_num(hdr + TR_TAR_SIZE_OFFSET, 12, &entryLen) || entryLen > UINT64_MAX - TR_TAR_BLOCK_MASK) {
             ok = 0;
             break;
         }
-        char type = (char)hdr[156];
-        size_t dataOff = off + 512u;
-        uint64_t padded = (entryLen + 511u) & ~(uint64_t)511u;
+        char type = (char)hdr[TR_TAR_TYPE_OFFSET];
+        size_t dataOff = off + TR_TAR_BLOCK_SIZE;
+        uint64_t padded = (entryLen + TR_TAR_BLOCK_MASK) & ~(uint64_t)TR_TAR_BLOCK_MASK;
         if (entryLen > size || dataOff > size - (size_t)entryLen || padded > size - dataOff) {
             ok = 0;
             break;
@@ -225,7 +259,7 @@ int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir
                 size_t rem = (size_t)entryLen - numStart;
                 while (p < (size_t)entryLen && data[dataOff + p] >= '0' && data[dataOff + p] <= '9') {
                     uint64_t d = (uint64_t)(data[dataOff + p] - '0');
-                    if (recLen > (rem - d) / 10u) {
+                    if (d > rem || recLen > UINT64_MAX / 10u || recLen * 10u > rem - d) {
                         ok = 0;
                         break;
                     }
@@ -267,7 +301,7 @@ int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir
                                 break;
                             }
                             uint64_t d = (uint64_t)(v[j] - '0');
-                            if (sz > (UINT64_MAX - d) / 10u) {
+                            if (sz > UINT64_MAX / 10u || sz * 10u > UINT64_MAX - d) {
                                 ok = 0;
                                 break;
                             }
@@ -295,11 +329,11 @@ int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir
 
         if (hasPaxSize) {
             entryLen = paxSize;
-            if (entryLen > UINT64_MAX - 511u) {
+            if (entryLen > UINT64_MAX - TR_TAR_BLOCK_MASK) {
                 ok = 0;
                 break;
             }
-            padded = (entryLen + 511u) & ~(uint64_t)511u;
+            padded = (entryLen + TR_TAR_BLOCK_MASK) & ~(uint64_t)TR_TAR_BLOCK_MASK;
             if (entryLen > size || dataOff > size - (size_t)entryLen || padded > size - dataOff) {
                 ok = 0;
                 break;
@@ -316,15 +350,15 @@ int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir
             rawLen = gnuNameLen;
         } else {
             size_t prefLen = 0;
-            while (prefLen < 155u && hdr[345u + prefLen] != 0) ++prefLen;
+            while (prefLen < TR_TAR_PREF_MAX && hdr[TR_TAR_PREF_OFFSET + prefLen] != 0) ++prefLen;
             size_t nameLen = 0;
-            while (nameLen < 100u && hdr[nameLen] != 0) ++nameLen;
+            while (nameLen < TR_TAR_NAME_MAX && hdr[nameLen] != 0) ++nameLen;
             if (prefLen > 0) {
                 if (prefLen + 1u + nameLen > TR_TAR_MAX_PATH_BYTES) {
                     ok = 0;
                     break;
                 }
-                copy_bytes(sc->rawPath, hdr + 345u, prefLen);
+                copy_bytes(sc->rawPath, hdr + TR_TAR_PREF_OFFSET, prefLen);
                 sc->rawPath[prefLen] = '/';
                 copy_bytes(sc->rawPath + prefLen + 1u, hdr, nameLen);
                 rawLen = prefLen + 1u + nameLen;
@@ -343,10 +377,11 @@ int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir
             break;
         }
 
+        static const wchar_t kSep[2] = {L'\\', 0};
         sc->fullPath[0] = 0;
-        if (!wide_cat_checked(sc->fullPath, TR_TAR_MAX_WIDE_PATH, stageDir) ||
-            (!stageHasSlash && !wide_cat_checked(sc->fullPath, TR_TAR_MAX_WIDE_PATH, L"\\")) ||
-            !wide_cat_checked(sc->fullPath, TR_TAR_MAX_WIDE_PATH, sc->relPath)) {
+        if (!TrWideCatChecked(sc->fullPath, TR_TAR_MAX_WIDE_PATH, stageDir) ||
+            (!stageHasSlash && !TrWideCatChecked(sc->fullPath, TR_TAR_MAX_WIDE_PATH, kSep)) ||
+            !TrWideCatChecked(sc->fullPath, TR_TAR_MAX_WIDE_PATH, sc->relPath)) {
             ok = 0;
             break;
         }
@@ -389,7 +424,7 @@ int TrTarExtractStrict(const uint8_t *data, size_t size, const wchar_t *stageDir
         off = nextOff;
     }
 
-    if (ok && (paxPathLen > 0 || hasPaxSize || gnuNameLen > 0)) {
+    if (ok && (paxPathLen > 0 || hasPaxSize || gnuNameLen > 0 || (!sawZeroBlock && off != size))) {
         ok = 0;
     }
 

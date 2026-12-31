@@ -1,4 +1,5 @@
 import AppKit
+import CTailRTC
 import Foundation
 import XCTest
 @testable import TailRemote
@@ -405,7 +406,7 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(posted[3].flags, [])
     }
 
-    func testPrivilegedForwardLineForwardsBinaryFrames0x01Through0x08Directly() throws {
+    func testPrivilegedForwardFrameForwardsBinaryFrames0x01Through0x08Directly() throws {
         let frames: [Data] = [
             Self.makeMoveFrame(mods: 0x05, x: 0x8000, y: 0x4000, seq: 101),
             Self.makeButtonFrame(down: true, mods: 0x08, button: 0, x: 0x4000, y: 0xC000, seq: 102),
@@ -418,23 +419,97 @@ final class BinaryInputTests: XCTestCase {
         ]
 
         for frame in frames {
-            let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(sessionID: "s1", display: 1, data: frame))
-            XCTAssertTrue(line.hasSuffix("\n"))
-            let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
-            XCTAssertEqual(outer["session"] as? String, "s1")
-            XCTAssertEqual((outer["display"] as? NSNumber)?.uint32Value, 1)
-            XCTAssertNil(outer["payload"])
-            let b64 = try XCTUnwrap(outer["payloadB64"] as? String)
-            XCTAssertEqual(Data(base64Encoded: b64), frame)
+            let wire = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(sessionID: "s1", display: 1, data: frame))
+            let decoded = try XCTUnwrap(decodeSingleWireFrame(wire))
+            XCTAssertEqual(decoded.opcode, UInt8(TR_PRIV_IPC_OP_FORWARD))
+            XCTAssertEqual(decoded.display, 1)
+            XCTAssertEqual(decoded.session, "s1")
+            XCTAssertEqual(decoded.payload, frame)
         }
 
-        XCTAssertNil(PrivilegedInputClient.buildForwardLine(sessionID: "s1", display: 1, data: Data()))
-        XCTAssertNil(PrivilegedInputClient.buildForwardLine(sessionID: "s1", display: 1, data: Data([0x09, 0x00])))
-        XCTAssertNil(PrivilegedInputClient.buildForwardLine(
+        XCTAssertNil(PrivilegedInputClient.buildForwardFrame(sessionID: "s1", display: 1, data: Data()))
+        XCTAssertNil(PrivilegedInputClient.buildForwardFrame(sessionID: "s1", display: 1, data: Data([0x09, 0x00])))
+        XCTAssertNil(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Data(#"{"type":"key","action":"down","code":"KeyA"}"#.utf8)
         ))
+    }
+
+    @MainActor
+    func testMouseEventNumbersAcrossClicks() {
+        var numbers: [Int64] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) {
+            numbers.append($0.getIntegerValueField(.mouseEventNumber))
+        }
+        for down in [true, false, true, false] {
+            session.handleDirect(Self.makeButtonFrame(down: down, button: 0, x: 100, y: 100, seq: 0))
+        }
+        guard numbers.count == 4 else { return XCTFail("Expected two clicks") }
+        XCTAssertGreaterThan(numbers[0], 0)
+        XCTAssertGreaterThan(numbers[2], numbers[0])
+        XCTAssertEqual(numbers, [numbers[0], numbers[0], numbers[2], numbers[2]])
+    }
+
+    func testMouseEventNumbersAcrossOverlappingDrags() {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) {
+            posted.append($0)
+        }
+        session.handleDirect(Self.makeButtonFrame(down: true, button: 0, x: 100, y: 100, seq: 1))
+        session.handleDirect(Self.makeButtonFrame(down: true, button: 2, x: 100, y: 100, seq: 2))
+        session.handleDirect(Self.makeMoveFrame(x: 20000, y: 100, seq: 3))
+        session.handleDirect(Self.makeButtonFrame(down: false, button: 0, x: 20000, y: 100, seq: 4))
+        session.handleDirect(Self.makeMoveFrame(x: 30000, y: 100, seq: 5))
+        session.handleDirect(Self.makeButtonFrame(down: false, button: 2, x: 30000, y: 100, seq: 6))
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDown, .rightMouseDown, .leftMouseDragged,
+                                            .leftMouseUp, .rightMouseDragged, .rightMouseUp])
+        let numbers = posted.map { $0.getIntegerValueField(.mouseEventNumber) }
+        guard numbers.count == 6 else { return }
+        let left = numbers[0], right = numbers[1]
+        XCTAssertGreaterThan(left, 0)
+        XCTAssertGreaterThan(right, left)
+        XCTAssertEqual(numbers, [left, right, left, left, right, right])
+    }
+
+    @MainActor
+    func testSecureInputHandoffReleasesLocalPressOnce() {
+        let cases: [(Data, Data, CGEventType)] = [
+            (Self.makeButtonFrame(down: true, x: 100, y: 100, seq: 1),
+             Self.makeButtonFrame(down: false, x: 100, y: 100, seq: 2), .leftMouseUp),
+            (Self.makeKeyFrame(down: true, code: "KeyA"),
+             Self.makeKeyFrame(down: false, code: "KeyA"), .keyUp),
+            (Self.makeKeyFrame(down: true, mods: 1, code: "ShiftLeft"),
+             Self.makeKeyFrame(down: false, code: "ShiftLeft"), .flagsChanged),
+        ]
+        for (press, release, expected) in cases {
+            let bounds = CGRect(x: 0, y: 0, width: 1001, height: 1001)
+            var localEvents: [CGEvent] = []
+            var daemonEvents: [CGEvent] = []
+            let local = PlatformInputSession(bounds: bounds) { localEvents.append($0) }
+            let daemon = PlatformInputSession(bounds: bounds) { daemonEvents.append($0) }
+            local.isSecureEventInputEnabled = { false }
+            local.handle(press)
+            XCTAssertEqual(localEvents.count, 1)
+            localEvents.removeAll()
+
+            local.isSecureEventInputEnabled = { true }
+            var forwarded = false
+            local.forwardPrivilegedInput = { _, _, data, prepare in
+                prepare?()
+                XCTAssertEqual(localEvents.map(\.type), [expected])
+                daemon.handleDirect(data)
+                forwarded = true
+                return true
+            }
+            local.releasePrivilegedInput = { _ in daemon.releaseHeld() }
+            local.handle(release)
+            XCTAssertTrue(forwarded)
+            XCTAssertEqual(localEvents.first?.flags, [])
+            local.releaseHeld()
+            XCTAssertEqual(localEvents.map(\.type), [expected])
+            XCTAssertTrue(daemonEvents.isEmpty)
+        }
     }
 
     @MainActor
@@ -464,8 +539,12 @@ final class BinaryInputTests: XCTestCase {
 
         session.handleDirect(Self.makeButtonFrame(down: true, button: 3, x: 0x8000, y: 0x8000, seq: 0))
         session.handleDirect(Self.makeButtonFrame(down: true, button: 4, x: 0x8000, y: 0x8000, seq: 0))
+        let heldNumbers = posted.map { $0.getIntegerValueField(.mouseEventNumber) }
+        XCTAssertEqual(Set(heldNumbers).count, 2)
+        XCTAssertTrue(heldNumbers.allSatisfy { $0 > 0 })
         posted.removeAll()
         session.releaseHeld()
+        XCTAssertEqual(posted.map { $0.getIntegerValueField(.mouseEventNumber) }, heldNumbers)
         XCTAssertEqual(posted.count, 2)
         XCTAssertEqual(posted[0].type, .otherMouseUp)
         XCTAssertEqual(posted[0].getIntegerValueField(.mouseEventButtonNumber), 3)
@@ -578,5 +657,65 @@ final class BinaryInputTests: XCTestCase {
             XCTAssertEqual(posted[0].getIntegerValueField(.keyboardEventKeycode), expected)
             XCTAssertEqual(posted[1].getIntegerValueField(.keyboardEventKeycode), expected)
         }
+    }
+
+    @MainActor
+    func testKoreanHangulModeShortcutParsingAndKeyHandling() {
+        XCTAssertEqual(
+            PlatformInputSession.parseInputSourceShortcut(from: nil),
+            PlatformInputSession.InputSourceShortcut(keyCode: 0x31, flags: .maskControl)
+        )
+        let customF19: [String: Any] = [
+            "60": [
+                "enabled": 1,
+                "value": ["parameters": [65535, 80, Int(CGEventFlags.maskSecondaryFn.rawValue)], "type": "standard"],
+            ],
+        ]
+        let parsedF19 = PlatformInputSession.parseInputSourceShortcut(from: customF19)
+        XCTAssertEqual(parsedF19, PlatformInputSession.InputSourceShortcut(keyCode: 0x50, flags: .maskSecondaryFn))
+        XCTAssertEqual(
+            PlatformInputSession.shortcutEventFlags(for: PlatformInputSession.InputSourceShortcut(keyCode: 0x50, flags: [])),
+            [.maskSecondaryFn]
+        )
+
+        let fallback61: [String: Any] = [
+            "60": ["enabled": 0],
+            "61": [
+                "enabled": 1,
+                "value": [
+                    "parameters": [
+                        32,
+                        49,
+                        Int(CGEventFlags.maskControl.rawValue | CGEventFlags.maskAlternate.rawValue),
+                    ],
+                    "type": "standard",
+                ],
+            ],
+        ]
+        XCTAssertEqual(
+            PlatformInputSession.parseInputSourceShortcut(from: fallback61),
+            PlatformInputSession.InputSourceShortcut(keyCode: 0x31, flags: [.maskControl, .maskAlternate])
+        )
+        XCTAssertNil(PlatformInputSession.parseInputSourceShortcut(from: [
+            "60": ["enabled": 0],
+            "61": ["enabled": 0],
+        ]))
+
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
+            posted.append($0)
+        }
+        session.handleDirect(Self.makeKeyFrame(down: true, isRepeat: true, code: "HangulMode"))
+        session.handleDirect(Self.makeKeyFrame(down: false, isRepeat: false, code: "HangulMode"))
+        session.releaseHeld()
+        XCTAssertTrue(posted.isEmpty)
+
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x04, code: "AltRight"))
+        session.handleDirect(Self.makeKeyFrame(down: false, mods: 0x00, code: "AltRight"))
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted[0].type, .flagsChanged)
+        XCTAssertEqual(posted[0].getIntegerValueField(.keyboardEventKeycode), 0x3D)
+        XCTAssertEqual(posted[1].type, .flagsChanged)
+        XCTAssertEqual(posted[1].getIntegerValueField(.keyboardEventKeycode), 0x3D)
     }
 }

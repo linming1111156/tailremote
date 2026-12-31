@@ -82,6 +82,13 @@ int main(int argc, char** argv) {
     auto cold = request(state.port, state.localKey, L"/api/peers");
     check(cold.status == 200 && cold.body.find(R"("available":true)") == std::string::npos,
           "initial sweep has no usable relay");
+    bool sawLegacyTargetWithoutDeviceId = false;
+    JsonDoc::parse(cold.body).root().forEachArray([&](JsonVal item) {
+        if (item.str("id") == "peer-discovery-target" && !item.contains("deviceId")) {
+            sawLegacyTargetWithoutDeviceId = true;
+        }
+    });
+    check(sawLegacyTargetWithoutDeviceId, "legacy peer without deviceId omits field");
     check(fixture(L"/fixture/hold").status == 200, "hold fresh device probe");
     request(state.port, state.localKey, L"/api/peers?refresh=1");
     check(fixture(L"/fixture/entered").status == 200, "background probe started");
@@ -97,6 +104,14 @@ int main(int argc, char** argv) {
     auto peers = request(state.port, state.localKey, L"/api/peers");
     check(peers.body.find(R"("networkPath":"direct")") != std::string::npos,
           "completed sweep publishes the post-probe direct path");
+    bool sawProbedFixtureDeviceId = false;
+    JsonDoc::parse(peers.body).root().forEachArray([&](JsonVal item) {
+        if (item.str("id") == "peer-discovery-fixture" &&
+            item.str("deviceId") == "0123456789abcdef0123456789abcdef") {
+            sawProbedFixtureDeviceId = true;
+        }
+    });
+    check(sawProbedFixtureDeviceId, "completed sweep publishes probed peer deviceId");
     check(fixture(L"/fixture/count").body == "2", "wake shares the background sweep");
     auto forcedWake = request(state.port, state.localKey, L"/api/wake", true);
     check(forcedWake.status == 200, "wake starts a fresh sweep from a warm cache");

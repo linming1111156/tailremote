@@ -130,13 +130,7 @@ static void *wake_worker_main(void *arg) {
 
         tr_jv_t *root = (ok && rbody && rlen > 0) ? tr_json_parse(rbody, rlen) : NULL;
         if (ok && rstatus == 200 && tr_jv_is_obj(root)) {
-            bool relayed = tr_jv_bool(tr_jv_get(root, "relayed"), false);
-            const char *via = tr_jv_str(tr_jv_get(root, "via"), "");
-            if (relayed && via[0]) {
-                snprintf(feedback, sizeof(feedback), "Wake sent via %s", via);
-            } else {
-                snprintf(feedback, sizeof(feedback), "Wake signal sent");
-            }
+            snprintf(feedback, sizeof(feedback), "Waking up...");
             is_err = false;
         } else {
             const char *e = tr_jv_is_obj(root) ? tr_jv_str(tr_jv_get(root, "error"), NULL) : NULL;
@@ -150,11 +144,7 @@ static void *wake_worker_main(void *arg) {
                                job->online_peers, job->online_peer_count, job->hostname,
                                NULL, 0, NULL, NULL, NULL, &wr);
         if (wr.ok) {
-            if (wr.relayed && wr.via[0]) {
-                snprintf(feedback, sizeof(feedback), "Wake sent via %s", wr.via);
-            } else {
-                snprintf(feedback, sizeof(feedback), "Wake signal sent");
-            }
+            snprintf(feedback, sizeof(feedback), "Waking up...");
             is_err = false;
         } else {
             snprintf(feedback, sizeof(feedback), "%s", wr.error[0] ? wr.error : "Wake failed");
@@ -213,7 +203,7 @@ void tr_panel_poll_wake_result(tr_wl_panel_t *p, int64_t now) {
             (pdns[0] && peer->dns[0] && strcmp(peer->dns, pdns) == 0)) {
             peer->waking_until_ms = 0;
             snprintf(peer->wake_feedback, sizeof(peer->wake_feedback), "%s",
-                     fb[0] ? fb : "Wake signal sent");
+                     fb[0] ? fb : "Waking up...");
             peer->wake_feedback_is_err = is_err;
             peer->wake_feedback_until_ms = now + 4000;
             matched = true;
@@ -253,7 +243,7 @@ void tr_panel_action_peer_click(tr_wl_panel_t *p, int idx) {
         peer->wake_feedback[0] = '\0';
         peer->wake_feedback_until_ms = 0;
         if (p->cfg.fuzz_steps > 0) {
-            snprintf(peer->pending_wake_feedback, sizeof(peer->pending_wake_feedback), "Wake signal sent");
+            snprintf(peer->pending_wake_feedback, sizeof(peer->pending_wake_feedback), "Waking up...");
             peer->pending_wake_is_err = false;
             peer->waking_until_ms = now + 1100;
             p->dirty = true;

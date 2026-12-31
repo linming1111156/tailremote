@@ -1,18 +1,22 @@
 #include "LzmaBcj.h"
 
 #define LZMA_NUM_STATES 12u
-#define LZMA_NUM_POS_STATES_MAX 16u
+#define LZMA_NUM_POS_STATES_MAX    16u
 #define LZMA_NUM_LEN_TO_POS_STATES 4u
+#define LZMA_END_POS_MODEL         14u
+#define LZMA_NUM_FULL_DISTANCES    128u
+#define LZMA_NUM_ALIGN_BITS        4u
+#define LZMA_LEN_MID_SIZE          8u
+#define LZMA_LEN_MID_BITS          3u
+#define LZMA_LEN_HIGH_SIZE         256u
+#define LZMA_LEN_HIGH_BITS         8u
+#define LZMA_LIT_ROW_BITS          8u
+#define LZMA_LIT_STOP              0x100u
+#define LZMA_LIT_STRIDE            768u
 #define LZMA_NUM_POS_SLOTS 64u
 #define LZMA_START_POS_MODEL 4u
-#define LZMA_END_POS_MODEL 14u
-#define LZMA_NUM_FULL_DISTANCES 128u
-#define LZMA_NUM_ALIGN_BITS 4u
 #define LZMA_ALIGN_TABLE_SIZE (1u << LZMA_NUM_ALIGN_BITS)
-
 #define LZMA_LEN_LOW_SIZE 8u
-#define LZMA_LEN_MID_SIZE 8u
-#define LZMA_LEN_HIGH_SIZE 256u
 #define LZMA_LEN_CODER_SIZE (2u + LZMA_NUM_POS_STATES_MAX * (LZMA_LEN_LOW_SIZE + LZMA_LEN_MID_SIZE) + LZMA_LEN_HIGH_SIZE)
 
 #define LZMA_PROB_IS_MATCH      0u
@@ -71,7 +75,7 @@ int TrLzmaParseHeader(const uint8_t *src, size_t srcSize, TrLzmaHeader *hdr) {
     uint64_t uncompressedSize = read_u64_le(src + 9);
     if (uncompressedSize == 0u || uncompressedSize > TR_LZMA_MAX_UNCOMPRESSED_SIZE) return 0;
 
-    size_t numProbs = (size_t)LZMA_PROB_LITERAL + ((size_t)768u << (lc + lp));
+    size_t numProbs = (size_t)LZMA_PROB_LITERAL + ((size_t)LZMA_LIT_STRIDE << (lc + lp));
     hdr->lc = lc;
     hdr->lp = lp;
     hdr->pb = pb;
@@ -176,9 +180,9 @@ static uint32_t decode_len(RangeDecoder *rc, uint16_t *lenProbs, uint32_t posSta
         return rc_bit_tree(rc, &lenProbs[2u + posState * LZMA_LEN_LOW_SIZE], 3u);
     }
     if (rc_bit(rc, &lenProbs[1]) == 0u) {
-        return 8u + rc_bit_tree(rc, &lenProbs[2u + LZMA_NUM_POS_STATES_MAX * LZMA_LEN_LOW_SIZE + posState * LZMA_LEN_MID_SIZE], 3u);
+        return 8u + rc_bit_tree(rc, &lenProbs[2u + LZMA_NUM_POS_STATES_MAX * LZMA_LEN_LOW_SIZE + posState * LZMA_LEN_MID_SIZE], LZMA_LEN_MID_BITS);
     }
-    return 16u + rc_bit_tree(rc, &lenProbs[2u + LZMA_NUM_POS_STATES_MAX * (LZMA_LEN_LOW_SIZE + LZMA_LEN_MID_SIZE)], 8u);
+    return 16u + rc_bit_tree(rc, &lenProbs[2u + LZMA_NUM_POS_STATES_MAX * (LZMA_LEN_LOW_SIZE + LZMA_LEN_MID_SIZE)], LZMA_LEN_HIGH_BITS);
 }
 
 #define TEST_86_MS_BYTE(b) ((((uint32_t)(b) + 1u) & 0xFEu) == 0u)
@@ -186,7 +190,7 @@ static uint32_t decode_len(RangeDecoder *rc, uint16_t *lenProbs, uint32_t posSta
 void TrBcjX86Decode(uint8_t *data, size_t size) {
     static const uint8_t kMaskToAllowedStatus[8] = {1, 1, 1, 0, 1, 0, 0, 0};
     static const uint8_t kMaskToBitNumber[8] = {0, 1, 2, 2, 3, 3, 3, 3};
-    if (size < 5u) return;
+    if (!data || size < 5u) return;
 
     uint32_t mask = 0u;
     size_t pos = 0u;
@@ -273,10 +277,10 @@ static int lzma_decode(const uint8_t *stream, size_t streamSize,
         if (rc.err) return 0;
         uint32_t posState = (uint32_t)outPos & posMask;
 
-        if (rc_bit(&rc, &probs[LZMA_PROB_IS_MATCH + (state << 4) + posState]) == 0u) {
+        if (rc_bit(&rc, &probs[LZMA_PROB_IS_MATCH + state * LZMA_NUM_POS_STATES_MAX + posState]) == 0u) {
             uint8_t prevByte = (outPos > 0u) ? outBuf[outPos - 1u] : 0u;
             uint32_t litIdx = (((uint32_t)outPos & lpMask) << hdr.lc) + ((uint32_t)prevByte >> (8u - hdr.lc));
-            uint16_t *litProbs = &probs[LZMA_PROB_LITERAL + (size_t)litIdx * 768u];
+            uint16_t *litProbs = &probs[LZMA_PROB_LITERAL + (size_t)litIdx * LZMA_LIT_STRIDE];
             uint32_t sym = 1u;
 
             if (state >= 7u) {
@@ -284,14 +288,14 @@ static int lzma_decode(const uint8_t *stream, size_t streamSize,
                 if (matchDist > outPos) return 0;
                 uint32_t matchByte = outBuf[outPos - matchDist];
                 do {
-                    uint32_t matchBit = (matchByte >> 7) & 1u;
+                    uint32_t matchBit = (matchByte >> (LZMA_LIT_ROW_BITS - 1u)) & 1u;
                     matchByte <<= 1;
-                    uint32_t bit = rc_bit(&rc, &litProbs[((1u + matchBit) << 8) + sym]);
+                    uint32_t bit = rc_bit(&rc, &litProbs[((1u + matchBit) << LZMA_LIT_ROW_BITS) + sym]);
                     sym = (sym << 1) | bit;
                     if (matchBit != bit) break;
-                } while (sym < 0x100u);
+                } while (sym < LZMA_LIT_STOP);
             }
-            while (sym < 0x100u) {
+            while (sym < LZMA_LIT_STOP) {
                 sym = (sym << 1) | rc_bit(&rc, &litProbs[sym]);
             }
             if (rc.err) return 0;
@@ -331,7 +335,7 @@ static int lzma_decode(const uint8_t *stream, size_t streamSize,
             } else {
                 if (outPos == 0u) return 0;
                 if (rc_bit(&rc, &probs[LZMA_PROB_IS_REP_G0 + state]) == 0u) {
-                    if (rc_bit(&rc, &probs[LZMA_PROB_IS_REP0_LONG + (state << 4) + posState]) == 0u) {
+                    if (rc_bit(&rc, &probs[LZMA_PROB_IS_REP0_LONG + state * LZMA_NUM_POS_STATES_MAX + posState]) == 0u) {
                         if (rc.err) return 0;
                         size_t realDist = (size_t)rep0 + 1u;
                         if (realDist > outPos || realDist > (size_t)hdr.dictSize) return 0;

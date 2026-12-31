@@ -153,35 +153,28 @@ static int offer_video_send_enabled(const tailrtc_sdp_offer_t *offer)
 void tailrtc_free_resources(tailrtc_t *rtc)
 {
     tailrtc_srtp_t *srtp = atomic_exchange_explicit(&rtc->srtp, NULL, memory_order_acq_rel);
-    if (srtp) {
-        tailrtc_srtp_destroy(srtp);
+    if (srtp) tailrtc_srtp_destroy(srtp);
+    if (rtc->sctp) { tailrtc_sctp_destroy(rtc->sctp); rtc->sctp = NULL; }
+    if (rtc->dtls) { tailrtc_dtls_destroy(rtc->dtls); rtc->dtls = NULL; }
+#if defined(_WIN32)
+    if (tailrtc_sock_is_valid(rtc->sock) && rtc->sock_event && rtc->sock_event != WSA_INVALID_EVENT) {
+        (void)WSAEventSelect(rtc->sock, NULL, 0);
     }
-    if (rtc->sctp) {
-        tailrtc_sctp_destroy(rtc->sctp);
-        rtc->sctp = NULL;
-    }
-    if (rtc->dtls) {
-        tailrtc_dtls_destroy(rtc->dtls);
-        rtc->dtls = NULL;
-    }
+#endif
     if (tailrtc_sock_is_valid(rtc->sock)) {
         tailrtc_sock_close(rtc->sock);
         rtc->sock = TAILRTC_INVALID_SOCK;
     }
 #if defined(_WIN32)
-    if (tailrtc_sock_is_valid(rtc->wake_sock)) {
-        tailrtc_sock_close(rtc->wake_sock);
-        rtc->wake_sock = TAILRTC_INVALID_SOCK;
+    if (rtc->sock_event && rtc->sock_event != WSA_INVALID_EVENT) {
+        (void)WSACloseEvent(rtc->sock_event);
+        rtc->sock_event = NULL;
     }
+    if (rtc->wake_event) { CloseHandle(rtc->wake_event); rtc->wake_event = NULL; }
+    if (rtc->pacer_timer) { CloseHandle(rtc->pacer_timer); rtc->pacer_timer = NULL; }
 #else
-    if (rtc->wake_pipe[0] >= 0) {
-        close(rtc->wake_pipe[0]);
-        rtc->wake_pipe[0] = -1;
-    }
-    if (rtc->wake_pipe[1] >= 0) {
-        close(rtc->wake_pipe[1]);
-        rtc->wake_pipe[1] = -1;
-    }
+    if (rtc->wake_pipe[0] >= 0) { close(rtc->wake_pipe[0]); rtc->wake_pipe[0] = -1; }
+    if (rtc->wake_pipe[1] >= 0) { close(rtc->wake_pipe[1]); rtc->wake_pipe[1] = -1; }
 #endif
 
     tailrtc_mutex_destroy(&rtc->send_lock);
@@ -206,27 +199,17 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
         return NULL;
     }
     rtc->sock = TAILRTC_INVALID_SOCK;
-#if defined(_WIN32)
-    rtc->wake_sock = TAILRTC_INVALID_SOCK;
-#else
+#if !defined(_WIN32)
     rtc->wake_pipe[0] = -1;
     rtc->wake_pipe[1] = -1;
 #endif
     rtc->rtx_seq = 1u;
     rtc->twcc_seq = 1u;
 
-    if (config) {
-        rtc->config = *config;
-    }
-    if (rtc->config.mtu == 0) {
-        rtc->config.mtu = 1200u;
-    }
-    if (rtc->config.max_bitrate_bps == 0) {
-        rtc->config.max_bitrate_bps = 25000000u;
-    }
-    if (rtc->config.min_bitrate_bps == 0) {
-        rtc->config.min_bitrate_bps = 300000u;
-    }
+    if (config) rtc->config = *config;
+    if (rtc->config.mtu == 0) rtc->config.mtu = 1200u;
+    if (rtc->config.max_bitrate_bps == 0) rtc->config.max_bitrate_bps = 25000000u;
+    if (rtc->config.min_bitrate_bps == 0) rtc->config.min_bitrate_bps = 300000u;
 
     tailrtc_mutex_init(&rtc->send_lock);
     tailrtc_mutex_init(&rtc->audio_lock);
@@ -236,11 +219,13 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->tailscale_only, rtc->config.tailscale_only ? 1 : 0);
     atomic_init(&rtc->srtp, NULL);
     atomic_init(&rtc->peer_max_dc_msg_size, 65536u);
+    atomic_init(&rtc->packets_sent, 0);
+    atomic_init(&rtc->bytes_sent, 0);
     atomic_init(&rtc->audio_head, 0);
     atomic_init(&rtc->audio_tail, 0);
     atomic_init(&rtc->video_enabled, 0);
     atomic_init(&rtc->audio_enabled, 0);
-    atomic_init(&rtc->audio_pt, 0);
+    atomic_init(&rtc->audio_pts, 0);
     atomic_init(&rtc->audio_stereo, 0);
     rtc->sdp_version = 2u;
     atomic_init(&rtc->stop_flag, 0);
@@ -253,6 +238,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->desired_min_bps, rtc->config.min_bitrate_bps);
     atomic_init(&rtc->desired_max_bps, rtc->config.max_bitrate_bps);
     atomic_init(&rtc->limits_dirty, 0);
+    atomic_init(&rtc->pace_video_bursts, 0);
 
     tailrtc_bwe_init(&rtc->bwe, rtc->config.min_bitrate_bps, rtc->config.max_bitrate_bps);
 
@@ -315,25 +301,23 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
 
 #if defined(_WIN32)
-    rtc->wake_sock = socket(AF_INET, SOCK_DGRAM, 0);
-    if (!tailrtc_sock_is_valid(rtc->wake_sock)) {
+    rtc->sock_event = WSACreateEvent();
+    rtc->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    rtc->pacer_timer = CreateWaitableTimerExW(
+        NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!rtc->pacer_timer) {
+        rtc->pacer_timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+    }
+    if (!rtc->pacer_timer) {
+        rtc->pacer_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    }
+    if (!rtc->sock_event || rtc->sock_event == WSA_INVALID_EVENT ||
+        !rtc->wake_event || !rtc->pacer_timer ||
+        WSAEventSelect(rtc->sock, rtc->sock_event, FD_READ) == SOCKET_ERROR) {
         tailrtc_destroy(rtc);
         return NULL;
     }
-    struct sockaddr_in wake_addr;
-    memset(&wake_addr, 0, sizeof(wake_addr));
-    wake_addr.sin_family = AF_INET;
-    wake_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    wake_addr.sin_port = 0;
-    socklen_t wake_len = sizeof(wake_addr);
-    if (bind(rtc->wake_sock, (struct sockaddr *)&wake_addr, sizeof(wake_addr)) != 0 ||
-        getsockname(rtc->wake_sock, (struct sockaddr *)&wake_addr, &wake_len) != 0 ||
-        connect(rtc->wake_sock, (struct sockaddr *)&wake_addr, wake_len) != 0) {
-        tailrtc_destroy(rtc);
-        return NULL;
-    }
-    set_nonblocking(rtc->wake_sock);
-    disable_udp_connreset(rtc->wake_sock);
+    rtc->sock_event_mask = FD_READ;
 #else
     if (pipe(rtc->wake_pipe) != 0) {
         tailrtc_destroy(rtc);
@@ -579,7 +563,7 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
 
     int audio_enabled = tailrtc_sdp_audio_send_enabled(&rtc->offer);
     if (audio_enabled) {
-        atomic_store_explicit(&rtc->audio_pt, rtc->offer.audio_pt, memory_order_release);
+        atomic_store_explicit(&rtc->audio_pts, rtc->offer.audio_pt | (rtc->offer.audio_red_pt << 8), memory_order_release);
         atomic_store_explicit(&rtc->audio_stereo, rtc->offer.audio_stereo, memory_order_release);
         atomic_store_explicit(&rtc->audio_enabled, 1, memory_order_release);
     }
@@ -728,12 +712,12 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
     atomic_store_explicit(&rtc->video_enabled, offer_video_send_enabled(&new_offer), memory_order_release);
 
     if (audio_enabled) {
-        atomic_store_explicit(&rtc->audio_pt, new_offer.audio_pt, memory_order_release);
+        atomic_store_explicit(&rtc->audio_pts, new_offer.audio_pt | (new_offer.audio_red_pt << 8), memory_order_release);
         atomic_store_explicit(&rtc->audio_stereo, new_offer.audio_stereo, memory_order_release);
         atomic_store_explicit(&rtc->audio_enabled, 1, memory_order_release);
     } else {
         atomic_store_explicit(&rtc->audio_enabled, 0, memory_order_release);
-        atomic_store_explicit(&rtc->audio_pt, 0u, memory_order_release);
+        atomic_store_explicit(&rtc->audio_pts, 0u, memory_order_release);
         atomic_store_explicit(&rtc->audio_stereo, 0, memory_order_release);
     }
 
@@ -754,15 +738,15 @@ void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out)
     out->ice_connected = atomic_load_explicit(&rtc->ice_connected, memory_order_acquire);
     out->dtls_connected = atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire);
     out->slab_drops = atomic_load_explicit(&rtc->tx_slab.drops, memory_order_relaxed);
-    out->negotiated_audio_pt = atomic_load_explicit(&rtc->audio_pt, memory_order_acquire);
+    out->negotiated_audio_pt = (uint8_t)atomic_load_explicit(&rtc->audio_pts, memory_order_acquire);
     out->audio_enabled = atomic_load_explicit(&rtc->audio_enabled, memory_order_acquire);
     out->audio_stereo = atomic_load_explicit(&rtc->audio_stereo, memory_order_acquire);
     out->sctp_connected = rtc->sctp ? tailrtc_sctp_is_established(rtc->sctp) : 0;
     out->datachannel_open = rtc->sctp ? tailrtc_sctp_is_dc_open(rtc->sctp) : 0;
 
     tailrtc_mutex_lock(&rtc->stats_lock);
-    out->packets_sent = rtc->packets_sent;
-    out->bytes_sent = rtc->bytes_sent;
+    out->packets_sent = atomic_load_explicit(&rtc->packets_sent, memory_order_relaxed);
+    out->bytes_sent = atomic_load_explicit(&rtc->bytes_sent, memory_order_relaxed);
     out->frames_sent = rtc->frames_sent;
     out->keyframes_sent = rtc->keyframes_sent;
     out->pli_count = rtc->pli_count;

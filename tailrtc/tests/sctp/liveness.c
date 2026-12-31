@@ -214,3 +214,91 @@ void test_abort_vtag_validation(void)
     CHECK(tailrtc_sctp_is_established(srv.sctp) == 1);
     sctp_ep_destroy(&srv);
 }
+
+void test_sctp_input_burst_across_loss(void)
+{
+    sctp_ep_t srv;
+    sctp_ep_init(&srv, 0);
+    uint32_t vtag;
+    const uint32_t base = 0xffffff00u;
+    handshake_synthetic_peer(srv.sctp, srv.wire, 0x1240u, base, 1000u, &vtag, NULL, 1);
+    uint32_t credit = get_be32(srv.wire->pkts[0].data + 20);
+    CHECK(credit >= 4096u);
+    uint8_t pkt[128], mouse[10] = {1}, pen[24] = {9};
+    unsigned pens = 0;
+    /* Lose SSN 0. Send 500 mouse events and 120 ordered pen events in 500 ms. */
+    for (unsigned i = 1; i <= 620; i++) {
+        int ordered = i * 120 / 620 != pens;
+        if (ordered) {
+            put_be16(pen + 1, (uint16_t)++pens);
+        }
+        size_t len = build_data_pkt(pkt, sizeof(pkt), vtag, base + i,
+                                    ordered ? 0 : 2, ordered ? (uint16_t)pens : 0, 53,
+                                    ordered ? 3 : 7, ordered ? pen : mouse,
+                                    ordered ? sizeof(pen) : sizeof(mouse));
+        CHECK(tailrtc_sctp_feed_packet(srv.sctp, pkt, len, 1010 + i * 500 / 620) == 0);
+        CHECK(srv.ctx->msg_count == (int)(i - pens));
+        CHECK(srv.wire->head == srv.wire->tail + 1);
+        pkt_slot_t *ack = &srv.wire->pkts[srv.wire->tail++ % WIRE_CAP];
+        CHECK(ack->len == 32 && ack->data[12] == 3);
+        CHECK(get_be32(ack->data + 16) == base - 1);
+        CHECK(get_be16(ack->data + 24) == 1);
+        CHECK(get_be16(ack->data + 28) == 2 && get_be16(ack->data + 30) == i + 1);
+        uint32_t remaining = get_be32(ack->data + 20);
+        CHECK(remaining == credit - pens * sizeof(pen));
+    }
+    CHECK(pens == 120);
+    put_be16(pen + 1, 0);
+    size_t len = build_data_pkt(pkt, sizeof(pkt), vtag, base, 0, 0, 53, 3, pen, sizeof(pen));
+    CHECK(tailrtc_sctp_feed_packet(srv.sctp, pkt, len, 1511) == 0);
+    CHECK(srv.ctx->msg_count == 621);
+    CHECK(get_be16(srv.ctx->last_msg + 1) == 120);
+    pkt_slot_t *ack = &srv.wire->pkts[srv.wire->tail++ % WIRE_CAP];
+    CHECK(ack->len == 28 && get_be32(ack->data + 16) == base + 620);
+    CHECK(get_be32(ack->data + 20) == credit && get_be16(ack->data + 24) == 0);
+    sctp_ep_destroy(&srv);
+}
+
+void test_sctp_receive_credit_and_gap_limit(void)
+{
+    sctp_ep_t srv;
+    sctp_ep_init(&srv, 0);
+    uint32_t vtag;
+    handshake_synthetic_peer(srv.sctp, srv.wire, 0x812u, 1, 1000, &vtag, NULL, 1);
+    uint32_t credit = get_be32(srv.wire->pkts[0].data + 20);
+    CHECK(credit >= 4096 && credit < UINT16_MAX);
+    uint8_t pkt[64], payload = 1;
+    /* Fill the advertised window with one-byte ordered messages behind SSN 0. */
+    for (uint32_t i = 1; i <= credit; i++) {
+        size_t len = build_data_pkt(pkt, sizeof(pkt), vtag, i + 1, 0, (uint16_t)i, 53, 3, &payload, 1);
+        CHECK(tailrtc_sctp_feed_packet(srv.sctp, pkt, len, 1010 + i) == 0);
+        CHECK(srv.wire->head == srv.wire->tail + 1);
+        pkt_slot_t *ack = &srv.wire->pkts[srv.wire->tail++ % WIRE_CAP];
+        CHECK(ack->len == 32 && get_be32(ack->data + 20) == credit - i);
+        CHECK(get_be16(ack->data + 28) == 2 && get_be16(ack->data + 30) == i + 1);
+    }
+    CHECK(srv.ctx->msg_count == 0);
+    size_t len = build_data_pkt(pkt, sizeof(pkt), vtag, 1, 0, 0, 53, 3, &payload, 1);
+    CHECK(tailrtc_sctp_feed_packet(srv.sctp, pkt, len, 1011 + credit) == 0);
+    CHECK(srv.ctx->msg_count == (int)credit + 1);
+    pkt_slot_t *ack = &srv.wire->pkts[srv.wire->tail++ % WIRE_CAP];
+    CHECK(ack->len == 28 && get_be32(ack->data + 20) == credit);
+
+    /* Report the lowest gap blocks that fit, including a duplicate TSN. */
+    for (uint32_t i = 1; i <= 320; i++) {
+        len = build_data_pkt(pkt, sizeof(pkt), vtag, credit + 1 + 2 * i, 2, 0, 53, 7, &payload, 1);
+        CHECK(tailrtc_sctp_feed_packet(srv.sctp, pkt, len, 1012 + credit + i) == 0);
+        srv.wire->tail = srv.wire->head;
+    }
+    CHECK(tailrtc_sctp_feed_packet(srv.sctp, pkt, len, 1333 + credit) == 0);
+    CHECK(srv.ctx->msg_count == (int)credit + 321);
+    ack = &srv.wire->pkts[srv.wire->tail++ % WIRE_CAP];
+    uint16_t gaps = get_be16(ack->data + 24);
+    CHECK(gaps > 32 && ack->len == 32u + 4u * gaps && ack->len <= 1200);
+    CHECK(get_be16(ack->data + 26) == 1 && get_be32(ack->data + ack->len - 4) == credit + 641);
+    for (unsigned i = 0; i < gaps; i++) {
+        CHECK(get_be16(ack->data + 28 + 4 * i) == 2 * (i + 1));
+        CHECK(get_be16(ack->data + 30 + 4 * i) == 2 * (i + 1));
+    }
+    sctp_ep_destroy(&srv);
+}

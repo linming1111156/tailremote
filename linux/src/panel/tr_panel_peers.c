@@ -315,7 +315,7 @@ static bool merge_probed_peers(tr_panel_state_t *st, const tr_panel_peer_t *fres
                 matched_prev[k] = true;
                 dst->connecting_until_ms = prev[k].connecting_until_ms;
                 dst->waking_until_ms = prev[k].waking_until_ms;
-                dst->copied_until_ms = prev[k].copied_until_ms;
+                dst->copied_until_ms = dst->online && dst->url[0] ? prev[k].copied_until_ms : 0;
                 dst->pending_wake_is_err = prev[k].pending_wake_is_err;
                 snprintf(dst->pending_wake_feedback, sizeof(dst->pending_wake_feedback), "%s",
                          prev[k].pending_wake_feedback);

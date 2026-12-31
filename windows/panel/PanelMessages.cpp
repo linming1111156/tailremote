@@ -1,4 +1,5 @@
 #include "PanelState.h"
+#include "SetupError.h"
 #include "WinFs.h"
 
 namespace panel_ui {
@@ -30,7 +31,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
     }
     if (timer == 11) {
         KillTimer(w, 11);
-        copiedPeerDns.clear();
+        copiedPeerUrl.clear();
         for (int id = FirstPeer; id < int(controls.size()); ++id)
             invalidateControl(id);
     }
@@ -125,9 +126,6 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
             startupSilentCheck = false;
             startUpdateCheck(manual);
         }
-    }
-    if (timer == 6) {
-        startUpdateCheck(false);
     }
     return 0;
 }
@@ -366,10 +364,11 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
         model.remoteUnlock = serviceInstalled();
         render();
         if (err != 0 && err != ERROR_CANCELLED) {
-            MessageBoxW(window,
-                        T(enabling ? tv::i18n::Key::ErrEnableRemoteUnlock : tv::i18n::Key::ErrDisableRemoteUnlock)
-                            .c_str(),
-                        T(tv::i18n::Key::AppTitle).c_str(), MB_ICONWARNING);
+            using tv::i18n::Key;
+            auto key = enabling ? Key::ErrEnableRemoteUnlock : Key::ErrDisableRemoteUnlock;
+            if (enabling && tv::isPackedSetupError(err) && tv::unpackSetupStage(err) == tv::SetupStage::InvalidInstallDir)
+                key = Key::ErrRemoteUnlockFolder;
+            MessageBoxW(window, T(key).c_str(), T(Key::AppTitle).c_str(), MB_ICONWARNING);
         }
         refresh();
         return 0;

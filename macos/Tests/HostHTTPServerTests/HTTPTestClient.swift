@@ -77,6 +77,17 @@ final class TCPClient {
         return poll(&descriptor, 1, milliseconds) > 0
     }
 
+    func readUntilClosed() throws -> Data {
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        var result = Data()
+        while true {
+            let n = recv(fd, &bytes, bytes.count, 0)
+            if n == 0 || (n < 0 && errno == ECONNRESET) { return result }
+            guard n > 0 else { throw SocketFailure("recv") }
+            result.append(contentsOf: bytes.prefix(n))
+        }
+    }
+
     private func receive() throws {
         var bytes = [UInt8](repeating: 0, count: 64 * 1024)
         let count = recv(fd, &bytes, bytes.count, 0)
@@ -133,5 +144,13 @@ final class TCPClient {
             }
         }
         return WireResponse(status: status, headers: headers, body: body)
+    }
+}
+
+extension WireResponse {
+    func sessionCookie() throws -> String {
+        guard let cookie = headers["set-cookie"]?.split(separator: ";").first,
+              cookie.hasPrefix("tr_sess="), cookie.count == 72 else { throw SocketFailure("session cookie") }
+        return String(cookie)
     }
 }

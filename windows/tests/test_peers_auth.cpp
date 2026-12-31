@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "HostInternal.h"
+#include "TestHttp.h"
 #include "SettingsStore.h"
 #include <atomic>
 #include <cstdio>
@@ -21,67 +22,6 @@ using namespace tv::host_detail;
     } while (0)
 
 namespace {
-
-struct HttpReply {
-    int status = 0;
-    std::string headers;
-    std::string body;
-};
-
-HttpReply rawRequest(int port, const std::string& method, const std::string& path,
-                     const std::string& hostHeader,
-                     const std::vector<std::pair<std::string, std::string>>& extraHeaders = {},
-                     const std::string& body = {}) {
-    HttpReply out;
-    SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (fd == INVALID_SOCKET) return out;
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(static_cast<uint16_t>(port));
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-    if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-        closesocket(fd);
-        return out;
-    }
-
-    std::string req = method + " " + path + " HTTP/1.1\r\n"
-                      "Host: " + hostHeader + "\r\n"
-                      "Connection: close\r\n";
-    for (const auto& [k, v] : extraHeaders) {
-        req += k + ": " + v + "\r\n";
-    }
-    if (!body.empty()) {
-        req += "Content-Length: " + std::to_string(body.size()) + "\r\n";
-    }
-    req += "\r\n" + body;
-
-    size_t sent = 0;
-    while (sent < req.size()) {
-        int n = send(fd, req.data() + sent, static_cast<int>(req.size() - sent), 0);
-        if (n <= 0) break;
-        sent += static_cast<size_t>(n);
-    }
-
-    std::string raw;
-    char buf[4096];
-    for (;;) {
-        int n = recv(fd, buf, sizeof(buf), 0);
-        if (n <= 0) break;
-        raw.append(buf, static_cast<size_t>(n));
-    }
-    closesocket(fd);
-
-    const size_t sep = raw.find("\r\n\r\n");
-    if (sep == std::string::npos) return out;
-    out.headers = raw.substr(0, sep);
-    out.body = raw.substr(sep + 4);
-    const size_t sp1 = out.headers.find(' ');
-    if (sp1 != std::string::npos) {
-        out.status = std::atoi(out.headers.c_str() + sp1 + 1);
-    }
-    return out;
-}
 
 struct SlowPeer {
     SOCKET listener = INVALID_SOCKET;
@@ -258,9 +198,11 @@ int main() {
         }
 
         // 3. Direct Network authenticated request -> 403
+        auto cookie = sessionCookie(rawRequest(directPort, "GET", "/T/A3K9M7", "127.0.0.1:" + std::to_string(directPort)));
+        CHECK(!cookie.empty());
         auto rDirectAuth = rawRequest(directPort, "GET", "/api/peers",
                                       "127.0.0.1:" + std::to_string(directPort),
-                                      {{"Cookie", "tr_direct=" + state.directCfg.token}});
+                                      {{"Cookie", cookie}});
         if (rDirectAuth.status != 403) {
             std::fprintf(stderr, "FAIL: direct auth /api/peers status=%d\n", rDirectAuth.status);
             rc = 1;

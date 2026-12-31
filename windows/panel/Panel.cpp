@@ -10,8 +10,8 @@ std::vector<Control> controls(FirstPeer);
 int hovered = 0, pressedControl = 0, focused = 0;
 int pressedPeerRelay = -1;
 int pressedPeerName = -1;
-static int hoveredPeerName = -1;
-std::wstring copiedPeerDns;
+int hoveredPeerName = -1;
+std::wstring copiedPeerUrl;
 bool keyboardFocus = false;
 float tabAnim = 0;
 HWND tooltipHwnd = nullptr;
@@ -47,7 +47,11 @@ std::optional<QrCode> qr;
 static std::vector<int> focusOrder() {
     std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole, TsGetTailscale,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
-    for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
+    for (int id = FirstPeer; id < int(controls.size()); ++id) {
+        size_t idx = size_t(id - FirstPeer);
+        if (idx < peers.size() && peerHasAction(peers[idx]))
+            order.push_back(id);
+    }
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login, RecordSessions});
     return order;
 }
@@ -70,16 +74,21 @@ static int hitPeerName(POINT pt) {
     return -1;
 }
 
-static void syncPeerNameTooltip(int idx) {
+static void syncPeerNameHover(int idx) {
+    if (idx != hoveredPeerName) {
+        hoveredPeerName = idx;
+        InvalidateRect(window, nullptr, FALSE);
+    } else if (idx < 0) {
+        return;
+    }
+    if (!copiedPeerUrl.empty() && (idx < 0 || peers[idx].url != copiedPeerUrl))
+        copiedPeerUrl.clear();
     if (!tooltipHwnd)
         return;
-    if (idx == hoveredPeerName && idx < 0)
-        return;
-    hoveredPeerName = idx;
     TOOLINFOW tool{sizeof tool};
     tool.hwnd = window;
     tool.uId = kPeerNameTooltipId;
-    if (idx >= 0 && size_t(idx) < peers.size() && !peers[idx].url.empty()) {
+    if (idx >= 0 && size_t(idx) < peers.size() && peers[idx].available && !peers[idx].url.empty()) {
         tool.rect = peerNameRect(size_t(idx));
         SendMessageW(tooltipHwnd, TTM_NEWTOOLRECTW, 0, LPARAM(&tool));
         updateTooltipText(int(kPeerNameTooltipId), peers[idx].url);
@@ -110,9 +119,37 @@ static int hitControl(POINT pt) {
         if (!c.visible || !PtInRect(&c.rect, pt)) continue;
         if (c.scrollable && (pt.y < px(kHeaderH) || pt.y >= px(height - kFooterH))) continue;
         if (c.scrollable && id < FirstPeer && pt.y >= pxf(82 + currentCardH) - scrollY) continue;
+        if (id >= FirstPeer) {
+            size_t idx = size_t(id - FirstPeer);
+            if (idx >= peers.size()) continue;
+            if (!peers[idx].available) {
+                if (!peers[idx].canWake) continue;
+                RECT btnRc = peerActionButtonRect(idx);
+                if (IsRectEmpty(&btnRc) || !PtInRect(&btnRc, pt)) continue;
+            }
+        }
         return id;
     }
     return 0;
+}
+
+void refreshPeerPointerState() {
+    if (!window || !IsWindow(window))
+        return;
+    int prevHovered = hovered;
+    POINT pt{};
+    RECT client{};
+    if (GetCursorPos(&pt) && ScreenToClient(window, &pt) && GetClientRect(window, &client) && PtInRect(&client, pt)) {
+        hovered = hitControl(pt);
+        syncPeerNameHover(hitPeerName(pt));
+        bool wantHand = hitPeerRelay(pt) >= 0 || hoveredPeerName >= 0 || hovered == TsGetTailscale;
+        SetCursor(LoadCursorW(nullptr, wantHand ? IDC_HAND : IDC_ARROW));
+    } else {
+        hovered = 0;
+        syncPeerNameHover(-1);
+    }
+    if (hovered != prevHovered)
+        InvalidateRect(window, nullptr, FALSE);
 }
 
 static LRESULT onCreate(HWND w) {
@@ -146,7 +183,6 @@ static LRESULT onCreate(HWND w) {
     SetTimer(w, 1, 2000, nullptr);
     SetTimer(w, 3, 8000, nullptr);
     SetTimer(w, 5, (startupManualCheck || startupSilentCheck || startupShowVddGuide) ? 600 : 5000, nullptr);
-    SetTimer(w, 6, 24u * 60u * 60u * 1000u, nullptr);
     refresh();
     beginDiscovery();
     return 0;
@@ -201,9 +237,10 @@ static LRESULT onLeftButtonUp(HWND w, LPARAM b) {
         return 0;
     }
     if (nameIdx >= 0) {
-        if (nameIdx == hitPeerName(pt) && size_t(nameIdx) < peers.size() && !peers[nameIdx].url.empty()) {
+        if (nameIdx == hitPeerName(pt) && size_t(nameIdx) < peers.size() &&
+            peers[nameIdx].available && !peers[nameIdx].url.empty()) {
             copyTextToClipboard(peers[nameIdx].url);
-            copiedPeerDns = peers[nameIdx].dns;
+            copiedPeerUrl = peers[nameIdx].url;
             SetTimer(w, 11, 1500, nullptr);
             invalidateControl(FirstPeer + nameIdx);
         }
@@ -254,7 +291,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             hovered = id;
             InvalidateRect(w, nullptr, FALSE);
         }
-        syncPeerNameTooltip(hitPeerName(pt));
+        if (int idx = hitPeerName(pt); idx != hoveredPeerName)
+            syncPeerNameHover(idx);
         TRACKMOUSEEVENT track{sizeof track, TME_LEAVE, w};
         TrackMouseEvent(&track);
         return 0;
@@ -272,7 +310,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     }
     case WM_MOUSELEAVE:
         hovered = 0;
-        syncPeerNameTooltip(-1);
+        syncPeerNameHover(-1);
         InvalidateRect(w, nullptr, FALSE);
         return 0;
     case WM_LBUTTONDOWN:
@@ -307,6 +345,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
                            std::max(0L, c.rect.bottom - px(height - kFooterH));
             }
             layout();
+            refreshPeerPointerState();
             return 0;
         }
         if (a == VK_SPACE || a == VK_RETURN) {
@@ -338,6 +377,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         int delta = MulDiv(GET_WHEEL_DELTA_WPARAM(a), px(48), WHEEL_DELTA);
         scrollY = std::clamp(scrollY - delta, 0, maxContentScroll());
         layout();
+        refreshPeerPointerState();
         return 0;
     }
     case WM_NCCALCSIZE: {
@@ -418,7 +458,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return handlePanelTimer(w, a);
     case WM_DESTROY:
         RemovePropW(w, L"TailRemote.ApiPort");
-        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u})
+        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 7u, 8u, 9u, 11u, 12u, 13u, 14u})
             KillTimer(w, tid);
         if (portWindow && IsWindow(portWindow))
             DestroyWindow(portWindow);

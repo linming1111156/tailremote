@@ -89,7 +89,16 @@ fi
 codesign --force --sign "$SIGN_IDENTITY" --timestamp "$dmg_path"
 
 echo "Submitting $dmg_path for Apple notarization (profile: $NOTARY_PROFILE)..."
-xcrun notarytool submit "$dmg_path" --keychain-profile "$NOTARY_PROFILE" --wait
+notary_json=$(xcrun notarytool submit "$dmg_path" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
+echo "$notary_json"
+notary_status=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' <<<"$notary_json")
+notary_id=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' <<<"$notary_json")
+if [[ "$notary_status" != "Accepted" ]]; then
+    if [[ -n "$notary_id" ]]; then
+        xcrun notarytool log "$notary_id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+    fi
+    fail "Apple notarization failed with status '${notary_status}' (id: ${notary_id})"
+fi
 xcrun stapler staple "$dmg_path"
 xcrun stapler staple "$app"
 

@@ -100,6 +100,7 @@ static void cleanup_all(void) {
     }
     if (g_clean.tmpdir[0]) {
         static const char *const k_files[] = {
+            "cfg/direct.pem", "cfg/direct.pem.lock",
             "cfg/settings.json", "cfg/settings.json.lock", "cfg/local.key", "cfg/local.key.lock",
             "wol-cache.json", "systemctl.log", "sd.pid", "up", "web/index.html",
             "bin/systemctl", "bin/curl", "bin_nosd/curl"

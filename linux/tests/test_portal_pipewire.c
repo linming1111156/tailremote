@@ -357,7 +357,22 @@ static void test_cursor_metadata(void) {
 
 void test_portal_streams(void);
 
-int main(void) {
+int main(int argc, char **argv) {
+#ifdef TAILREMOTE_HAS_SDBUS
+    if (argc == 2 && strcmp(argv[1], "--gnome") == 0) {
+        extern void test_portal_gnome(void);
+        test_portal_gnome();
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "--clipboard") == 0) {
+        extern void test_portal_clipboard(void);
+        test_portal_clipboard();
+        return 0;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     test_portal_streams();
 #ifdef TAILREMOTE_HAS_PIPEWIRE
     test_cursor_metadata();

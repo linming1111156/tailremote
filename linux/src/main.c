@@ -2,6 +2,7 @@
 #include "tr_capture.h"
 #include "tr_encoder.h"
 #include "host/tr_host.h"
+#include "host/direct/tr_direct.h"
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "panel/tr_panel.h"
@@ -74,6 +75,8 @@ static void print_help(void) {
         "  tailremote direct rotate-token     Generate a new Direct Network access token\n"
         "  tailremote direct port <N>         Set Direct Network listener port\n"
         "  tailremote direct status           Show Direct Network status and share URLs\n"
+        "  tailremote direct credentials      List trusted devices and credential IDs\n"
+        "  tailremote direct revoke <ID>      Revoke a device credential\n"
         "  tailremote direct token            Print the Direct Network access token\n"
         "  tailremote update [--check]        Check for updates and install if available\n"
         "  tailremote wake <peer|mac> [--broadcast <ip>]\n"
@@ -86,9 +89,10 @@ static void print_help(void) {
         "  --port <N>                         Local host HTTP port to query (default: 7442)\n"
         "  --theme <colors.toml>              Override Omarchy theme palette file\n"
         "  --render-preview <out.png>         Render headless 2x HiDPI PNG screenshot and exit\n"
-        "  --scale <1..4>                     Scale factor for --render-preview (default: 2)\n\n"
+        "  --scale <1..4>                     Scale factor for --render-preview (default: 2)\n"
+        "  --no-tray                          Disable StatusNotifierItem tray integration\n\n"
         "Options for 'up':\n"
-        "  --port <N>                         Local HTTP listen port (default: 7442)\n"
+        "  --port <N>                         Local HTTP port (7442, or 7444 with --direct)\n"
         "  --https-port <N>                   Tailscale Serve HTTPS port (default: 7443)\n"
         "  --web-dir <DIR>                    Path to web/ static assets\n"
         "  --headless                         Create a headless Hyprland output if no display exists\n"
@@ -373,6 +377,7 @@ static int cmd_status(int argc, char **argv) {
         printf("Direct:     disabled\n");
     }
 
+    printf("TailVision: %s\n", tr_jv_bool(tr_jv_get(root, "supportsQualityMode"), false) ? "on" : "off");
     const tr_jv_t *displays = tr_jv_get(root, "displays");
     size_t disp_count = tr_jv_is_arr(displays) ? tr_jv_len(displays) : 0;
     if (disp_count > 0) {
@@ -512,7 +517,7 @@ static int cmd_status(int argc, char **argv) {
 static int cmd_up(int argc, char **argv) {
     tr_host_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.port = 7442;
+    cfg.port = 0;
     cfg.https_port = TR_TS_DEFAULT_HTTPS_PORT;
 
     char default_web[PATH_MAX];
@@ -555,6 +560,7 @@ static int cmd_up(int argc, char **argv) {
         }
     }
 
+    if (!cfg.port) cfg.port = cfg.direct_mode ? TR_DIRECT_DEFAULT_PORT : 7442;
     signal(SIGPIPE, SIG_IGN);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -614,6 +620,8 @@ static int cmd_panel(int argc, char **argv) {
             cfg.render_preview_path = argv[++i];
         } else if (strcmp(argv[i], "--preview-update-sheet") == 0) {
             cfg.preview_update_sheet = true;
+        } else if (strcmp(argv[i], "--no-tray") == 0) {
+            cfg.no_tray = true;
         } else if (strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             int s = atoi(argv[++i]);
             if (s < 1 || s > 4) {
@@ -665,6 +673,7 @@ static int cmd_panel(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--pair-dialog")) return tr_prompt_dialog(argc, argv);
     if (argc < 2) {
         const char *wl = getenv("WAYLAND_DISPLAY");
         if (wl && wl[0] != '\0') {

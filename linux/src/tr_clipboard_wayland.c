@@ -3,23 +3,132 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <wayland-client.h>
 
 enum {
     TR_CLIP_TIMEOUT_MS   = 1500,
     TR_CLIP_MAX_BYTES    = 16 * 1024 * 1024, /* 16 MiB cap */
     TR_CLIP_TYPES_CAP    = 8192,
 };
+
+static const char wlr_manager[] = "zwlr_data_control_manager_v1";
+static const char ext_manager[] = "ext_data_control_manager_v1";
+
+static pthread_mutex_t g_backend_mu = PTHREAD_MUTEX_INITIALIZER;
+static const tr_clipboard_backend_t *g_backend_ops = NULL;
+static void *g_backend_ctx = NULL;
+
+static pthread_mutex_t g_change_mu = PTHREAD_MUTEX_INITIALIZER;
+static void (*g_change_cb)(void *ctx) = NULL;
+static void *g_change_ctx = NULL;
+
+void tr_clipboard_set_backend(const tr_clipboard_backend_t *ops, void *ctx) {
+    pthread_mutex_lock(&g_backend_mu);
+    g_backend_ops = ops;
+    g_backend_ctx = ctx;
+    pthread_mutex_unlock(&g_backend_mu);
+}
+
+static void get_backend(const tr_clipboard_backend_t **ops_out, void **ctx_out) {
+    pthread_mutex_lock(&g_backend_mu);
+    *ops_out = g_backend_ops;
+    *ctx_out = g_backend_ctx;
+    pthread_mutex_unlock(&g_backend_mu);
+}
+
+bool tr_clipboard_has_event_backend(void) {
+    const tr_clipboard_backend_t *ops = NULL;
+    void *ctx = NULL;
+    get_backend(&ops, &ctx);
+    return ops && ops->is_active && ops->is_active(ctx);
+}
+
+void tr_clipboard_set_change_cb(void (*cb)(void *ctx), void *ctx) {
+    pthread_mutex_lock(&g_change_mu);
+    g_change_cb = cb;
+    g_change_ctx = ctx;
+    pthread_mutex_unlock(&g_change_mu);
+}
+
+void tr_clipboard_clear_change_cb(void (*cb)(void *ctx), void *ctx) {
+    pthread_mutex_lock(&g_change_mu);
+    if (g_change_cb == cb && g_change_ctx == ctx) {
+        g_change_cb = NULL;
+        g_change_ctx = NULL;
+    }
+    pthread_mutex_unlock(&g_change_mu);
+}
+
+void tr_clipboard_notify_changed(void) {
+    pthread_mutex_lock(&g_change_mu);
+    if (g_change_cb) {
+        g_change_cb(g_change_ctx);
+    }
+    pthread_mutex_unlock(&g_change_mu);
+}
+
+struct clipboard_globals {
+    bool wlr, ext;
+};
+
+static void clipboard_global(void *data, struct wl_registry *registry, uint32_t name,
+                             const char *interface, uint32_t version) {
+    (void)registry; (void)name; (void)version;
+    struct clipboard_globals *globals = data;
+    if (!strcmp(interface, wlr_manager)) globals->wlr = true;
+    if (!strcmp(interface, ext_manager)) globals->ext = true;
+}
+
+static void clipboard_global_remove(void *data, struct wl_registry *registry, uint32_t name) {
+    (void)data; (void)registry; (void)name;
+}
+
+static bool paste_supports(struct clipboard_globals globals) {
+    char path[PATH_MAX];
+    if (!tr_proc_resolve_in_path("wl-paste", path, sizeof(path))) return false;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    void *image = MAP_FAILED;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0)
+        image = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (image == MAP_FAILED) return false;
+    bool match = (globals.wlr && memmem(image, st.st_size, wlr_manager, sizeof(wlr_manager)-1)) ||
+                 (globals.ext && memmem(image, st.st_size, ext_manager, sizeof(ext_manager)-1));
+    munmap(image, st.st_size);
+    return match;
+}
+
+bool tr_clipboard_can_poll(void) {
+    static const struct wl_registry_listener listener = {
+        .global = clipboard_global, .global_remove = clipboard_global_remove,
+    };
+    struct wl_display *display = wl_display_connect(NULL);
+    if (!display) return false;
+    struct wl_registry *registry = wl_display_get_registry(display);
+    struct clipboard_globals globals = {0};
+    bool ok = registry && wl_registry_add_listener(registry, &listener, &globals) == 0 &&
+              wl_display_roundtrip(display) >= 0;
+    if (registry) wl_registry_destroy(registry);
+    wl_display_disconnect(display);
+    return ok && (globals.wlr || globals.ext) && paste_supports(globals);
+}
 
 static int64_t monotonic_ms(void) {
     struct timespec ts;
@@ -118,12 +227,21 @@ static bool mime_list_contains(const char *list, const char *target) {
     return false;
 }
 
-int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_t *len_out) {
+int tr_clipboard_read_ex(char *mime_out, size_t mime_cap, uint8_t **data_out,
+                         size_t *len_out, tr_clipboard_info_t *info) {
+    if (info) *info = (tr_clipboard_info_t){0};
     if (!data_out || !len_out) {
         return -1;
     }
     *data_out = NULL;
     *len_out = 0;
+
+    const tr_clipboard_backend_t *ops = NULL;
+    void *ctx = NULL;
+    get_backend(&ops, &ctx);
+    if (ops && ops->is_active && ops->read && ops->is_active(ctx)) {
+        return ops->read(ctx, mime_out, mime_cap, data_out, len_out, info);
+    }
 
     /* Probe advertised MIME types first */
     const char *list_argv[] = { "wl-paste", "--list-types", NULL };
@@ -193,12 +311,25 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     return rc;
 }
 
+int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_t *len_out) {
+    return tr_clipboard_read_ex(mime_out, mime_cap, data_out, len_out, NULL);
+}
+
 int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
     if (!data && len > 0) {
         return -1;
     }
     if (len > TR_CLIP_MAX_BYTES) {
         return -1;
+    }
+
+    const tr_clipboard_backend_t *ops = NULL;
+    void *ctx = NULL;
+    get_backend(&ops, &ctx);
+    if (ops && ops->is_active && ops->write && ops->is_active(ctx)) {
+        if (ops->write(ctx, mime, data, len) == 0) {
+            return 0;
+        }
     }
 
     char mime_buf[128];
@@ -312,4 +443,20 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
     int64_t rem = deadline - monotonic_ms();
     reap_child_with_timeout(pid, rem > 100 ? (int)rem : 100, &exit_code);
     return (exit_code == 0) ? 0 : -1;
+}
+
+int tr_clipboard_write_html(const char *html, size_t html_len,
+                            const char *fallback_text, size_t text_len) {
+    if (!html || html_len > TR_CLIP_MAX_BYTES || text_len > TR_CLIP_MAX_BYTES) {
+        return -1;
+    }
+    const tr_clipboard_backend_t *ops = NULL;
+    void *ctx = NULL;
+    get_backend(&ops, &ctx);
+    if (ops && ops->is_active && ops->write_html && ops->is_active(ctx)) {
+        if (ops->write_html(ctx, html, html_len, fallback_text, text_len) == 0) {
+            return 0;
+        }
+    }
+    return tr_clipboard_write("text/html", (const uint8_t *)html, html_len);
 }

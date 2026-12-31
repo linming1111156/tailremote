@@ -46,7 +46,7 @@ typedef struct {
 } dns_writer_t;
 
 static void w_u8(dns_writer_t *w, uint8_t v) {
-    if (w->overflow || w->pos + 1 > w->cap) {
+    if (w->overflow || w->cap - w->pos < 1u) {
         w->overflow = true;
         return;
     }
@@ -54,7 +54,7 @@ static void w_u8(dns_writer_t *w, uint8_t v) {
 }
 
 static void w_u16(dns_writer_t *w, uint16_t v) {
-    if (w->overflow || w->pos + 2 > w->cap) {
+    if (w->overflow || w->cap - w->pos < 2u) {
         w->overflow = true;
         return;
     }
@@ -63,7 +63,7 @@ static void w_u16(dns_writer_t *w, uint16_t v) {
 }
 
 static void w_u32(dns_writer_t *w, uint32_t v) {
-    if (w->overflow || w->pos + 4 > w->cap) {
+    if (w->overflow || w->cap - w->pos < 4u) {
         w->overflow = true;
         return;
     }
@@ -74,23 +74,31 @@ static void w_u32(dns_writer_t *w, uint32_t v) {
 }
 
 static void w_bytes(dns_writer_t *w, const void *data, size_t len) {
-    if (w->overflow || w->pos + len > w->cap) {
+    if (w->overflow || len > w->cap - w->pos) {
         w->overflow = true;
         return;
     }
-    memcpy(w->buf + w->pos, data, len);
-    w->pos += len;
+    if (len > 0) {
+        memcpy(w->buf + w->pos, data, len);
+        w->pos += len;
+    }
 }
 
 static void w_name(dns_writer_t *w, const char *dotted) {
+    if (!dotted) {
+        w->overflow = true;
+        return;
+    }
     const char *p = dotted;
+    size_t wire_len = 0;
     while (*p) {
         const char *dot = strchr(p, '.');
         size_t len = dot ? (size_t)(dot - p) : strlen(p);
-        if (len == 0 || len > 63) {
+        if (len == 0 || len > 63u || wire_len + 1u + len > 254u) {
             w->overflow = true;
             return;
         }
+        wire_len += 1u + len;
         w_u8(w, (uint8_t)len);
         w_bytes(w, p, len);
         if (!dot) break;
@@ -142,6 +150,8 @@ static void sanitize_host_label(const char *raw, char *out, size_t cap) {
 
 typedef struct {
     char display_name[128];
+    char device_id[128];
+    char host_key[44];
     char instance_fqdn[192];
     char host_fqdn[128];
     char host_ip[64];
@@ -150,6 +160,7 @@ typedef struct {
     uint16_t port;
     uint32_t ipv4_net;
     bool has_ipv4;
+    bool has_direct;
 } mdns_names_t;
 
 static void trim_ascii_copy(const char *src, char *dst, size_t cap) {
@@ -176,16 +187,26 @@ static void prepare_names(const tr_mdns_config_t *cfg, mdns_names_t *out) {
 
     snprintf(out->display_name, sizeof(out->display_name), "%s",
              cfg->display_name[0] ? cfg->display_name : "Linux");
+    trim_ascii_copy(cfg->host_key, out->host_key, sizeof(out->host_key));
+    trim_ascii_copy(cfg->device_id, out->device_id, sizeof(out->device_id));
     snprintf(out->instance_fqdn, sizeof(out->instance_fqdn), "%s.%s", inst_label, TR_MDNS_SVC_TYPE);
     snprintf(out->host_fqdn, sizeof(out->host_fqdn), "%s.local", host_label);
-    snprintf(out->scheme, sizeof(out->scheme), "%s", cfg->scheme[0] ? cfg->scheme : "http");
     trim_ascii_copy(cfg->url, out->url, sizeof(out->url));
+    char trimmed_scheme[16];
+    trim_ascii_copy(cfg->scheme, trimmed_scheme, sizeof(trimmed_scheme));
+    char trimmed_ip[64];
+    trim_ascii_copy(cfg->host_ip, trimmed_ip, sizeof(trimmed_ip));
+    out->has_direct = (out->url[0] == '\0') || (trimmed_ip[0] != '\0' && trimmed_scheme[0] != '\0');
+    if (out->has_direct) {
+        snprintf(out->scheme, sizeof(out->scheme), "%s",
+                 trimmed_scheme[0] ? trimmed_scheme : "http");
+    }
     out->port = cfg->port;
 
-    if (cfg->host_ip[0]) {
+    if (out->has_direct && trimmed_ip[0]) {
         struct in_addr a;
-        if (inet_pton(AF_INET, cfg->host_ip, &a) == 1) {
-            snprintf(out->host_ip, sizeof(out->host_ip), "%s", cfg->host_ip);
+        if (inet_pton(AF_INET, trimmed_ip, &a) == 1) {
+            snprintf(out->host_ip, sizeof(out->host_ip), "%s", trimmed_ip);
             out->ipv4_net = a.s_addr;
             out->has_ipv4 = true;
         }
@@ -202,7 +223,12 @@ static void w_rr_ptr(dns_writer_t *w, const char *owner, const char *target, uin
     size_t rdata_start = w->pos;
     w_name(w, target);
     if (!w->overflow) {
-        uint16_t rdlen = (uint16_t)(w->pos - rdata_start);
+        size_t rdlen_sz = w->pos - rdata_start;
+        if (rdlen_sz > 0xFFFFu) {
+            w->overflow = true;
+            return;
+        }
+        uint16_t rdlen = (uint16_t)rdlen_sz;
         w->buf[rdlen_pos] = (uint8_t)(rdlen >> 8);
         w->buf[rdlen_pos + 1] = (uint8_t)(rdlen & 0xFFu);
     }
@@ -221,7 +247,12 @@ static void w_rr_srv(dns_writer_t *w, const mdns_names_t *n, uint32_t ttl) {
     w_u16(w, n->port);
     w_name(w, n->host_fqdn);
     if (!w->overflow) {
-        uint16_t rdlen = (uint16_t)(w->pos - rdata_start);
+        size_t rdlen_sz = w->pos - rdata_start;
+        if (rdlen_sz > 0xFFFFu) {
+            w->overflow = true;
+            return;
+        }
+        uint16_t rdlen = (uint16_t)rdlen_sz;
         w->buf[rdlen_pos] = (uint8_t)(rdlen >> 8);
         w->buf[rdlen_pos + 1] = (uint8_t)(rdlen & 0xFFu);
     }
@@ -250,9 +281,14 @@ static void w_rr_txt(dns_writer_t *w, const mdns_names_t *n, uint32_t ttl) {
 
     w_txt_kv(w, "name", n->display_name);
     w_txt_kv(w, "os", "Linux");
+    if (n->host_key[0]) w_txt_kv(w, "k", n->host_key);
+    if (n->device_id[0]) {
+        w_txt_kv(w, "id", n->device_id);
+    }
     if (n->url[0]) {
         w_txt_kv(w, "url", n->url);
-    } else {
+    }
+    if (n->has_direct) {
         if (n->has_ipv4) {
             w_txt_kv(w, "host", n->host_ip);
         }
@@ -261,7 +297,12 @@ static void w_rr_txt(dns_writer_t *w, const mdns_names_t *n, uint32_t ttl) {
     }
 
     if (!w->overflow) {
-        uint16_t rdlen = (uint16_t)(w->pos - rdata_start);
+        size_t rdlen_sz = w->pos - rdata_start;
+        if (rdlen_sz > 0xFFFFu) {
+            w->overflow = true;
+            return;
+        }
+        uint16_t rdlen = (uint16_t)rdlen_sz;
         w->buf[rdlen_pos] = (uint8_t)(rdlen >> 8);
         w->buf[rdlen_pos + 1] = (uint8_t)(rdlen & 0xFFu);
     }
@@ -301,43 +342,61 @@ size_t tr_mdns_build_announce(const tr_mdns_config_t *cfg, uint32_t ttl,
     return w.overflow ? 0 : w.pos;
 }
 
+#define DNS_MAX_WIRE_NAME 255u
+#define DNS_MAX_JUMPS 16
+
 static bool dns_read_name(const uint8_t *pkt, size_t pkt_len, size_t *offset,
                           char *out, size_t out_cap) {
-    size_t pos = *offset;
+    if (!pkt || !offset || !out || out_cap == 0 || *offset >= pkt_len) return false;
+    size_t start_pos = *offset;
+    size_t pos = start_pos;
     size_t next_after = 0;
     bool jumped = false;
     size_t out_pos = 0;
+    size_t wire_len = 0;
+    uint16_t seen_ptrs[DNS_MAX_JUMPS];
     int jumps = 0;
 
     while (pos < pkt_len) {
         uint8_t len = pkt[pos];
         if (len == 0) {
-            if (!jumped) next_after = pos + 1;
-            if (out_pos < out_cap) out[out_pos] = '\0';
+            if (!jumped) next_after = pos + 1u;
+            out[out_pos] = '\0';
             *offset = next_after;
             return true;
         }
         if ((len & 0xC0u) == 0xC0u) {
-            if (pos + 1 >= pkt_len || ++jumps > 16) return false;
-            size_t ptr = ((size_t)(len & 0x3Fu) << 8) | (size_t)pkt[pos + 1];
-            if (ptr >= pkt_len) return false;
+            if (pkt_len - pos < 2u || jumps >= DNS_MAX_JUMPS) return false;
+            uint16_t ptr = (uint16_t)(((uint16_t)(len & 0x3Fu) << 8) | (uint16_t)pkt[pos + 1u]);
+            if (ptr < 12u || (size_t)ptr >= pkt_len || (size_t)ptr == pos ||
+                (size_t)ptr == start_pos) {
+                return false;
+            }
+            for (int j = 0; j < jumps; ++j) {
+                if (seen_ptrs[j] == ptr) return false;
+            }
+            seen_ptrs[jumps++] = ptr;
             if (!jumped) {
-                next_after = pos + 2;
+                next_after = pos + 2u;
                 jumped = true;
             }
-            pos = ptr;
+            pos = (size_t)ptr;
             continue;
         }
-        if ((len & 0xC0u) != 0 || pos + 1 + len > pkt_len) return false;
+        if ((len & 0xC0u) != 0 || pkt_len - pos < 1u + (size_t)len) return false;
+        if (wire_len + 1u + (size_t)len > DNS_MAX_WIRE_NAME - 1u) return false;
+        wire_len += 1u + (size_t)len;
         if (out_pos > 0) {
-            if (out_pos + 1 >= out_cap) return false;
+            if (out_cap - out_pos <= 1u) return false;
             out[out_pos++] = '.';
         }
-        if (out_pos + len >= out_cap) return false;
+        if (out_cap - out_pos <= (size_t)len) return false;
         for (uint8_t i = 0; i < len; ++i) {
-            out[out_pos++] = (char)tolower(pkt[pos + 1 + i]);
+            uint8_t ch = pkt[pos + 1u + i];
+            if (ch == 0) return false;
+            out[out_pos++] = (char)tolower(ch);
         }
-        pos += 1u + len;
+        pos += 1u + (size_t)len;
     }
     return false;
 }
@@ -359,9 +418,9 @@ size_t tr_mdns_handle_query(const tr_mdns_config_t *cfg,
     if (out_unicast) *out_unicast = false;
     if (!cfg || cfg->port == 0 || !query || query_len < 12 || !resp || resp_cap < 12) return 0;
 
-    uint16_t qid = (uint16_t)((query[0] << 8) | query[1]);
-    uint16_t flags = (uint16_t)((query[2] << 8) | query[3]);
-    uint16_t qdcount = (uint16_t)((query[4] << 8) | query[5]);
+    uint16_t qid = (uint16_t)(((uint16_t)query[0] << 8) | (uint16_t)query[1]);
+    uint16_t flags = (uint16_t)(((uint16_t)query[2] << 8) | (uint16_t)query[3]);
+    uint16_t qdcount = (uint16_t)(((uint16_t)query[4] << 8) | (uint16_t)query[5]);
 
     if ((flags & 0x8000u) != 0 || (flags & 0x7800u) != 0 || qdcount == 0) return 0;
 
@@ -379,10 +438,10 @@ size_t tr_mdns_handle_query(const tr_mdns_config_t *cfg,
     for (uint16_t i = 0; i < qdcount; ++i) {
         char qname[256];
         if (!dns_read_name(query, query_len, &off, qname, sizeof(qname))) return 0;
-        if (off + 4 > query_len) return 0;
-        uint16_t qtype = (uint16_t)((query[off] << 8) | query[off + 1]);
-        uint16_t qclass_raw = (uint16_t)((query[off + 2] << 8) | query[off + 3]);
-        off += 4;
+        if (query_len - off < 4u) return 0;
+        uint16_t qtype = (uint16_t)(((uint16_t)query[off] << 8) | (uint16_t)query[off + 1]);
+        uint16_t qclass_raw = (uint16_t)(((uint16_t)query[off + 2] << 8) | (uint16_t)query[off + 3]);
+        off += 4u;
 
         uint16_t qclass = (uint16_t)(qclass_raw & 0x7FFFu);
         if (qclass != DNS_CLASS_IN && qclass != DNS_TYPE_ANY) continue;
@@ -633,6 +692,8 @@ bool tr_mdns_matches(const tr_mdns_t *mdns, const tr_mdns_config_t *cfg) {
     if (!mdns || !cfg) return false;
     return mdns->cfg.port == cfg->port &&
            strcmp(mdns->cfg.display_name, cfg->display_name) == 0 &&
+           strcmp(mdns->cfg.host_key, cfg->host_key) == 0 &&
+           strcmp(mdns->cfg.device_id, cfg->device_id) == 0 &&
            strcmp(mdns->cfg.host_ip, cfg->host_ip) == 0 &&
            strcmp(mdns->cfg.scheme, cfg->scheme) == 0 &&
            strcmp(mdns->cfg.url, cfg->url) == 0;

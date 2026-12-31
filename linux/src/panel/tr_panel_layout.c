@@ -499,7 +499,7 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
         h.kind = TR_HIT_TAB_DIRECT;
         return h;
     }
-    if (!st->server_decorations && rect_contains(l->header, x, y)) {
+    if (rect_contains(l->header, x, y)) {
         h.kind = TR_HIT_HEADER_DRAG;
         return h;
     }
@@ -565,20 +565,15 @@ tr_hit_t tr_panel_hit_test(const tr_layout_t *l, const tr_panel_state_t *st,
             if (rect_contains(row, x, y)) {
                 bool has_action = st->peers[i].online || st->peers[i].can_wake;
                 tr_rect_t btn = tr_panel_peer_action_btn_rect(&row);
-                tr_rect_t name_r = tr_panel_peer_name_hit_rect(&row, &btn);
-                if (!has_action) {
-                    size_t nlen = strlen(st->peers[i].hostname);
-                    double est_w = (double)nlen * 8.5 + 8.0;
-                    if (est_w < 24.0) est_w = 24.0;
-                    if (est_w < name_r.w) name_r.w = est_w;
-                }
-                h.peer_index = (int)i;
                 if (has_action && rect_contains(btn, x, y)) {
+                    h.peer_index = (int)i;
                     h.kind = TR_HIT_PEER_ACTION;
-                } else if (st->peers[i].url[0] && rect_contains(name_r, x, y)) {
-                    h.kind = TR_HIT_PEER_NAME;
-                } else {
-                    h.kind = TR_HIT_PEER_ROW;
+                } else if (st->peers[i].online) {
+                    tr_rect_t name_r = tr_panel_peer_name_hit_rect(&row, &btn);
+                    h.peer_index = (int)i;
+                    h.kind = (st->peers[i].url[0] && rect_contains(name_r, x, y))
+                                 ? TR_HIT_PEER_NAME
+                                 : TR_HIT_PEER_ROW;
                 }
                 return h;
             }
@@ -623,7 +618,7 @@ bool tr_panel_focus_target(const tr_layout_t *l, const tr_panel_state_t *st, int
     for (size_t i = 0; i < st->peer_count; ++i) {
         tr_rect_t row = tr_panel_peer_row_rect(l, i, 0.0);
         tr_rect_t btn = tr_panel_peer_action_btn_rect(&row);
-        if (st->peers[i].url[0])
+        if (st->peers[i].online && st->peers[i].url[0])
             TARGET(TR_HIT_PEER_NAME, tr_panel_peer_name_hit_rect(&row, &btn), true, (int)i);
         if (st->peers[i].online || st->peers[i].can_wake)
             TARGET(TR_HIT_PEER_ACTION, btn, true, (int)i);

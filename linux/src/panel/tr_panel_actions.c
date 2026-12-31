@@ -111,7 +111,8 @@ static void panel_apply_clip_result(tr_wl_panel_t *p, int kind, uint32_t gen,
     } else if (kind == TR_CLIP_OP_PEER_URL) {
         if (peer_id && peer_id[0]) {
             for (size_t i = 0; i < p->state.peer_count; ++i) {
-                if (strcmp(p->state.peers[i].id, peer_id) == 0) {
+                if (p->state.peers[i].online && p->state.peers[i].url[0] &&
+                    strcmp(p->state.peers[i].id, peer_id) == 0) {
                     p->state.peers[i].copied_until_ms = now + 1600;
                     p->dirty = true;
                     break;
@@ -260,7 +261,10 @@ void tr_panel_relayout(tr_wl_panel_t *p) {
     double max_sc = tr_panel_max_content_scroll(&p->layout);
     if (p->scroll_y > max_sc) p->scroll_y = max_sc;
     if (max_sc <= 0.0 || p->state.update_sheet_open) p->scroll_dragging = false;
-    p->hovered = tr_panel_hit_test(&p->layout, &p->state, p->scroll_y, p->ptr_x, p->ptr_y);
+    p->hovered = p->ptr_inside
+        ? tr_panel_hit_test(&p->layout, &p->state, p->scroll_y, p->ptr_x, p->ptr_y)
+        : (tr_hit_t){ TR_HIT_NONE, -1 };
+    tr_panel_refresh_cursor(p);
     p->dirty = true;
 }
 
@@ -482,7 +486,7 @@ static void *update_launch_worker(void *arg) {
         } else {
             char cmd[1024];
             if (!tr_update_format_command(job->info.latest, job->info.pkg_url, job->info.sha256, cmd, sizeof(cmd))) {
-                snprintf(toast, sizeof(toast), "No update command available");
+                snprintf(toast, sizeof(toast), "Automatic update unavailable");
             } else if (tr_omarchy_copy_text(cmd)) {
                 snprintf(toast, sizeof(toast), "Copied update command");
             } else {
@@ -585,7 +589,7 @@ static void action_run_update(tr_wl_panel_t *p, bool show_sheet) {
 static void action_peer_copy_url(tr_wl_panel_t *p, int idx) {
     if (idx < 0 || (size_t)idx >= p->state.peer_count) return;
     tr_panel_peer_t *peer = &p->state.peers[idx];
-    if (!peer->url[0]) return;
+    if (!peer->online || !peer->url[0]) return;
     pid_t pid = tr_omarchy_copy_text_spawn(peer->url);
     if (pid > 0) {
         panel_track_clip_copy(p, pid, TR_CLIP_OP_PEER_URL, 0, peer->id);
@@ -602,7 +606,7 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     }
     switch (hit.kind) {
     case TR_HIT_CLOSE_BTN:
-        p->running = false;
+        tr_panel_request_close(p);
         break;
     case TR_HIT_TAB_TAILSCALE:
         if (p->state.share_tab != TR_TAB_TAILSCALE) {
@@ -652,7 +656,13 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
     case TR_HIT_UPDATE_SHEET_NOW:
         p->state.update_sheet_open = false;
         tr_panel_relayout(p);
-        action_run_update(p, false);
+        if (p->state.update_sha256[0]) {
+            action_run_update(p, false);
+        } else {
+            const char *url = p->state.update_release_url;
+            tr_panel_open_default_browser(tr_update_is_safe_url(url)
+                ? url : "https://github.com/LewisOrton/tailremote/releases");
+        }
         break;
     case TR_HIT_UPDATE_SHEET_LATER:
     case TR_HIT_UPDATE_SHEET_BACKDROP:

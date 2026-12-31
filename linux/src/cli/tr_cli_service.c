@@ -386,7 +386,7 @@ int tr_cli_cmd_update(int argc, char **argv) {
         if (has_cmd) {
             printf("Command:  %s\n", cmd);
         } else {
-            printf("Note:     Automatic updates are not available on this distribution. Download the latest release from GitHub.\n");
+            printf("Automatic update unavailable. Use the release link to download the update.\n");
         }
         return 0;
     }
@@ -394,7 +394,7 @@ int tr_cli_cmd_update(int argc, char **argv) {
     if (!has_cmd) {
         char msg[512];
         snprintf(msg, sizeof(msg),
-                 "Automatic updates are not available on this distribution. Download v%s from %s",
+                 "Automatic update unavailable. Download v%s from %s",
                  info.latest,
                  info.release_url[0] ? info.release_url
                                      : "https://github.com/LewisOrton/tailremote/releases");

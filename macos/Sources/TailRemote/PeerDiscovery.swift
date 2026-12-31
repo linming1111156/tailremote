@@ -2,6 +2,7 @@ import Foundation
 
 struct DesktopPeer: Sendable, Equatable {
     let id: String
+    let deviceId: String?
     let name: String
     let hostName: String?
     let available: Bool
@@ -18,6 +19,7 @@ struct DesktopPeer: Sendable, Equatable {
 
     init(
         id: String,
+        deviceId: String? = nil,
         name: String,
         hostName: String? = nil,
         available: Bool,
@@ -30,6 +32,7 @@ struct DesktopPeer: Sendable, Equatable {
         lastSeen: Date? = nil
     ) {
         self.id = id
+        self.deviceId = SettingsStore.isValidDeviceID(deviceId) ? deviceId : nil
         self.name = name
         self.hostName = hostName
         self.available = available
@@ -225,8 +228,10 @@ enum PeerDiscovery {
         guard !name.isEmpty else { return nil }
         let viewing = JSONObject.bool(dict, "viewing") ?? false
         let deviceType = dict["deviceType"] as? String
+        let rawDeviceId = (dict["deviceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let deviceId = SettingsStore.isValidDeviceID(rawDeviceId) ? rawDeviceId : cached?.deviceId
         let lan = ((dict["lan"] as? [[String: Any]]) ?? []).compactMap(LANInterface.init(dictionary:))
-        return DesktopPeer(id: node.ID, name: name, hostName: rawName.isEmpty ? nil : rawName, available: true,
+        return DesktopPeer(id: node.ID, deviceId: deviceId, name: name, hostName: rawName.isEmpty ? nil : rawName, available: true,
                            latencyMs: latencyMs, networkPath: node.activeNetworkPath,
                            viewing: viewing, deviceType: deviceType, url: url,
                            lan: lan.isEmpty ? (cached?.lan ?? []) : lan)
@@ -296,7 +301,7 @@ enum PeerDiscovery {
                 dnsName: node.DNSName,
                 tailscaleHostName: node.HostName
             )
-            return DesktopPeer(id: node.ID, name: name, hostName: cached.hostName, available: false,
+            return DesktopPeer(id: node.ID, deviceId: cached.deviceId, name: name, hostName: cached.hostName, available: false,
                                deviceType: cached.deviceType, url: node.url, lan: cached.lan, lastSeen: lastSeen)
         }
         return recent[node.ID].map {
@@ -519,6 +524,9 @@ enum PeerDiscovery {
                 "canWake": peer.canWake,
                 "viewing": peer.viewing,
             ]
+            if let deviceId = peer.deviceId, !deviceId.isEmpty {
+                row["deviceId"] = deviceId
+            }
             if let primary = peer.primaryLAN {
                 row["mac"] = primary.mac
                 row["broadcast"] = primary.broadcast

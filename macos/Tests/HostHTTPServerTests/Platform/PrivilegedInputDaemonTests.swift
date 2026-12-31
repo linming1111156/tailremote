@@ -1,8 +1,49 @@
+import CTailRTC
 import Darwin
 import Foundation
 import Security
 import XCTest
 @testable import TailRemote
+
+func decodeSingleWireFrame(
+    _ frame: Data
+) -> (opcode: UInt8, session: String, display: UInt32, payload: Data)? {
+    var rx = tr_priv_ipc_rx_t()
+    tr_priv_ipc_rx_init(&rx)
+    let maxLen = Int(TR_PRIV_IPC_MAX_FRAME_LEN)
+    var body = [UInt8](repeating: 0, count: maxLen)
+    var consumed = 0
+    var msg = tr_priv_ipc_msg_t()
+    let status = frame.withUnsafeBytes { raw -> tr_priv_ipc_rx_status_t in
+        guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+            return TR_PRIV_IPC_RX_ERR_PARAM
+        }
+        return body.withUnsafeMutableBufferPointer { bodyPtr in
+            tr_priv_ipc_rx_next(
+                &rx,
+                bodyPtr.baseAddress,
+                UInt32(maxLen),
+                base,
+                raw.count,
+                &consumed,
+                &msg
+            )
+        }
+    }
+    guard status == TR_PRIV_IPC_RX_FRAME,
+          consumed == frame.count,
+          tr_priv_ipc_rx_at_clean_eof(&rx) else {
+        return nil
+    }
+    let sStart = Int(msg.session_off)
+    let sEnd = sStart + Int(msg.session_len)
+    guard let session = String(bytes: body[sStart ..< sEnd], encoding: .utf8) else {
+        return nil
+    }
+    let pStart = Int(msg.payload_off)
+    let pEnd = pStart + Int(msg.payload_len)
+    return (msg.opcode, session, msg.display_id, Data(body[pStart ..< pEnd]))
+}
 
 final class PrivilegedInputDaemonTests: XCTestCase {
     func testIsAuthorizedPeerUID() {
@@ -28,67 +69,62 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         return data
     }
 
-    func testBuildForwardLineRoundTripsValidBinaryPayload() throws {
+    func testBuildForwardAndReleaseFramesRoundTripBinaryPayload() throws {
         let payload = Self.makeKeyDown("KeyA", mods: 2)
-        let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+        let frame = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(
             sessionID: "session-1",
             display: 42,
             data: payload
         ))
+        let decoded = try XCTUnwrap(decodeSingleWireFrame(frame))
+        XCTAssertEqual(decoded.opcode, UInt8(TR_PRIV_IPC_OP_FORWARD))
+        XCTAssertEqual(decoded.session, "session-1")
+        XCTAssertEqual(decoded.display, 42)
+        XCTAssertEqual(decoded.payload, payload)
 
-        XCTAssertTrue(line.hasSuffix("\n"))
-        let body = String(line.dropLast())
-        XCTAssertFalse(body.contains("\n"))
-        XCTAssertFalse(body.contains("\r"))
-
-        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
-        XCTAssertEqual(outer["session"] as? String, "session-1")
-        XCTAssertEqual((outer["display"] as? NSNumber)?.uint32Value, 42)
-        XCTAssertNil(outer["payload"])
-        let b64 = try XCTUnwrap(outer["payloadB64"] as? String)
-        XCTAssertEqual(Data(base64Encoded: b64), payload)
+        let releaseFrame = try XCTUnwrap(PrivilegedInputClient.buildReleaseFrame(sessionID: "session-1"))
+        let decodedRel = try XCTUnwrap(decodeSingleWireFrame(releaseFrame))
+        XCTAssertEqual(decodedRel.opcode, UInt8(TR_PRIV_IPC_OP_RELEASE))
+        XCTAssertEqual(decodedRel.session, "session-1")
+        XCTAssertEqual(decodedRel.display, 0)
+        XCTAssertTrue(decodedRel.payload.isEmpty)
     }
 
-    func testBuildForwardLineRejectsJSONAndMalformedBinary() {
-        XCTAssertNil(PrivilegedInputClient.buildForwardLine(
+    func testBuildFrameRejectsJSONAndMalformedBinary() {
+        XCTAssertNil(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Data(#"{"type":"key","action":"down","code":"KeyA"}"#.utf8)
         ))
-        XCTAssertNil(PrivilegedInputClient.buildForwardLine(
+        XCTAssertNil(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Data("{\"type\":\"key\"}\n{\"session\":\"victim\",\"action\":\"release\"}".utf8)
         ))
-        XCTAssertNil(PrivilegedInputClient.buildForwardLine(
+        XCTAssertNil(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Data([0x05, 0x00, 0x00, 0x04, 0x4B])
         ))
-        XCTAssertNil(PrivilegedInputClient.buildForwardLine(
+        XCTAssertNil(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Data()
         ))
     }
 
-    func testBuildForwardLineEscapesNewlinesInSessionIDAndForwardsBinaryText() throws {
+    func testBuildForwardFrameHandlesNewlinesInSessionIDAndForwardsBinaryText() throws {
         let payload = Self.makeText("line1\nline2\rline3")
-        let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+        let frame = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1\"\n{\"action\":\"release\"}",
             display: 7,
             data: payload
         ))
-
-        XCTAssertTrue(line.hasSuffix("\n"))
-        let body = String(line.dropLast())
-        XCTAssertFalse(body.contains("\n"))
-        XCTAssertFalse(body.contains("\r"))
-
-        let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
-        XCTAssertEqual(outer["session"] as? String, "s1\"\n{\"action\":\"release\"}")
-        let b64 = try XCTUnwrap(outer["payloadB64"] as? String)
-        XCTAssertEqual(Data(base64Encoded: b64), payload)
+        let decoded = try XCTUnwrap(decodeSingleWireFrame(frame))
+        XCTAssertEqual(decoded.opcode, UInt8(TR_PRIV_IPC_OP_FORWARD))
+        XCTAssertEqual(decoded.session, "s1\"\n{\"action\":\"release\"}")
+        XCTAssertEqual(decoded.display, 7)
+        XCTAssertEqual(decoded.payload, payload)
     }
 
     func testProcessClientStreamRejectsDispatchReleasesHeldAndClosesAfterConsoleUserSwitch() throws {
@@ -134,12 +170,12 @@ final class PrivilegedInputDaemonTests: XCTestCase {
             streamClosed.fulfill()
         }
 
-        let firstLine = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+        let firstFrame = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Self.makeKeyDown("KeyA")
         ))
-        let firstBytes = Array(firstLine.utf8)
+        let firstBytes = Array(firstFrame)
         XCTAssertEqual(Darwin.write(clientFD, firstBytes, firstBytes.count), firstBytes.count)
         wait(for: [firstDispatched], timeout: 2.0)
 
@@ -147,12 +183,12 @@ final class PrivilegedInputDaemonTests: XCTestCase {
             activeConsoleUID = 502
         }
 
-        let secondLine = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+        let secondFrame = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Self.makeKeyDown("KeyB")
         ))
-        let secondBytes = Array(secondLine.utf8)
+        let secondBytes = Array(secondFrame)
         XCTAssertEqual(Darwin.write(clientFD, secondBytes, secondBytes.count), secondBytes.count)
         wait(for: [streamClosed], timeout: 2.0)
 
@@ -209,12 +245,12 @@ final class PrivilegedInputDaemonTests: XCTestCase {
             streamClosed.fulfill()
         }
 
-        let keyDownLine = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+        let keyDownFrame = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Self.makeKeyDown("ShiftLeft")
         ))
-        let bytes = Array(keyDownLine.utf8)
+        let bytes = Array(keyDownFrame)
         XCTAssertEqual(Darwin.write(clientFD, bytes, bytes.count), bytes.count)
         wait(for: [firstDispatched], timeout: 2.0)
 
@@ -327,16 +363,41 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         return fd
     }
 
-    private func readOneLine(from fd: Int32) -> String? {
-        var buffer = Data()
-        var byte: UInt8 = 0
-        while Darwin.read(fd, &byte, 1) == 1 {
-            buffer.append(byte)
-            if byte == 0x0A {
-                return String(data: buffer, encoding: .utf8)
+    private func readOneForwardPayload(from fd: Int32) -> Data? {
+        var rx = tr_priv_ipc_rx_t()
+        tr_priv_ipc_rx_init(&rx)
+        let maxLen = Int(TR_PRIV_IPC_MAX_FRAME_LEN)
+        var body = [UInt8](repeating: 0, count: maxLen)
+        var chunk = [UInt8](repeating: 0, count: 1024)
+        while true {
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            if n <= 0 { return nil }
+            var off = 0
+            while off < n {
+                var consumed = 0
+                var msg = tr_priv_ipc_msg_t()
+                let st = chunk.withUnsafeBufferPointer { cPtr in
+                    body.withUnsafeMutableBufferPointer { bPtr in
+                        tr_priv_ipc_rx_next(
+                            &rx,
+                            bPtr.baseAddress,
+                            UInt32(maxLen),
+                            cPtr.baseAddress!.advanced(by: off),
+                            n - off,
+                            &consumed,
+                            &msg
+                        )
+                    }
+                }
+                off += consumed
+                if st == TR_PRIV_IPC_RX_FRAME {
+                    guard msg.opcode == UInt8(TR_PRIV_IPC_OP_FORWARD) else { return nil }
+                    let pOff = Int(msg.payload_off)
+                    return Data(body[pOff ..< pOff + Int(msg.payload_len)])
+                }
+                if st != TR_PRIV_IPC_RX_NEED_MORE { return nil }
             }
         }
-        return nil
     }
 
     func testPrivilegedInputClientReconnectsAfterDaemonRespawn() throws {
@@ -352,8 +413,7 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         var accepted1: Int32 = -1
         DispatchQueue.global(qos: .userInitiated).async {
             accepted1 = Darwin.accept(server1, nil, nil)
-            if accepted1 >= 0, let line = self.readOneLine(from: accepted1),
-               line.contains(payload1.base64EncodedString()) {
+            if accepted1 >= 0, self.readOneForwardPayload(from: accepted1) == payload1 {
                 firstReceived.fulfill()
             }
         }
@@ -377,8 +437,7 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         var accepted2: Int32 = -1
         DispatchQueue.global(qos: .userInitiated).async {
             accepted2 = Darwin.accept(server2, nil, nil)
-            if accepted2 >= 0, let line = self.readOneLine(from: accepted2),
-               line.contains(payload3.base64EncodedString()) {
+            if accepted2 >= 0, self.readOneForwardPayload(from: accepted2) == payload3 {
                 secondReceived.fulfill()
             }
         }
@@ -392,8 +451,7 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         DispatchQueue.global(qos: .userInitiated).async {
             let accepted3 = Darwin.accept(server2, nil, nil)
             defer { if accepted3 >= 0 { Darwin.close(accepted3) } }
-            if accepted3 >= 0, let line = self.readOneLine(from: accepted3),
-               line.contains(keyD.base64EncodedString()) {
+            if accepted3 >= 0, self.readOneForwardPayload(from: accepted3) == keyD {
                 thirdReceived.fulfill()
             }
         }
@@ -496,12 +554,12 @@ final class PrivilegedInputDaemonTests: XCTestCase {
             )
         }
 
-        let keyDownLine = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+        let keyDownFrame = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(
             sessionID: "s1",
             display: 1,
             data: Self.makeKeyDown("ShiftLeft")
         ))
-        let bytes = Array(keyDownLine.utf8)
+        let bytes = Array(keyDownFrame)
         XCTAssertEqual(Darwin.write(peerFD, bytes, bytes.count), bytes.count)
         wait(for: [keyDownDispatched], timeout: 2.0)
 
@@ -540,8 +598,8 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         withUnsafeBytes(of: &leLen) { frame.append(contentsOf: $0) }
         frame.append(contentsOf: textBytes)
 
-        let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(sessionID: "s-large", display: 1, data: frame))
-        XCTAssertGreaterThan(line.utf8.count, 65_536)
+        let wire = try XCTUnwrap(PrivilegedInputClient.buildForwardFrame(sessionID: "s-large", display: 1, data: frame))
+        XCTAssertGreaterThan(wire.count, 50_000)
 
         let dispatched = expectation(description: "large binary text frame dispatched")
         var receivedData: Data?
@@ -559,7 +617,7 @@ final class PrivilegedInputDaemonTests: XCTestCase {
             )
         }
 
-        let wireBytes = Array(line.utf8)
+        let wireBytes = Array(wire)
         var offset = 0
         while offset < wireBytes.count {
             let n = wireBytes.withUnsafeBytes { raw in

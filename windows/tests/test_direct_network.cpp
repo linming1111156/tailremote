@@ -1,3 +1,4 @@
+#include "cli/CliInternal.h"
 #include "DirectNetwork.h"
 #include "mdns/DirectMdns.h"
 #include "SettingsStore.h"
@@ -6,6 +7,7 @@
 #include <windns.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <string>
@@ -239,11 +241,23 @@ int main() {
 
         adv.stop();
         CHECK(!adv.isAdvertising());
-        // Windows DNS-SD may resolve a cached mDNS answer briefly after
-        // deregistration, so an immediate negative lookup is not reliable.
+        bool directCleared = false;
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            ResolveResult afterCtx{};
+            if (!resolveInstance(expectedInstance, afterCtx)) {
+                directCleared = true;
+                break;
+            }
+            Sleep(50);
+        }
+        CHECK(directCleared);
+
+        const std::string devId1 = settings::loadOrCreateDeviceId();
+        CHECK(settings::isValidDeviceId(devId1));
+        CHECK(settings::loadOrCreateDeviceId() == devId1);
 
         const std::string serveUrl = "https://win-box.tail1234.ts.net:7443";
-        auto tsProps = buildDirectMdnsTxtProperties("Workstation", "192.168.1.42", 7443, "https", serveUrl);
+        auto tsProps = buildDirectMdnsTxtProperties("Workstation", {}, 7443, {}, serveUrl);
         CHECK(tsProps.size() == 3);
         CHECK(tsProps[0].first == "name" && tsProps[0].second == "Workstation");
         CHECK(tsProps[1].first == "os" && tsProps[1].second == "Windows");
@@ -252,9 +266,25 @@ int main() {
             CHECK(k != "host" && k != "port" && k != "scheme" && k != "token");
         }
 
+        const std::string hostKey(43, 'K');
+        auto dualProps = buildDirectMdnsTxtProperties("Workstation", "192.168.1.42", 7444, "http", serveUrl,
+                                                       "dev-win-0123456789", hostKey);
+        CHECK(dualProps.size() == 8);
+        CHECK(std::find(dualProps.begin(), dualProps.end(), std::make_pair(std::string("k"), hostKey)) != dualProps.end());
+        bool sawDualUrl = false, sawDualHost = false, sawDualPort = false, sawDualScheme = false, sawDualId = false;
+        for (const auto& [k, v] : dualProps) {
+            if (k == "url" && v == serveUrl) sawDualUrl = true;
+            if (k == "host" && v == "192.168.1.42") sawDualHost = true;
+            if (k == "port" && v == "7444") sawDualPort = true;
+            if (k == "scheme" && v == "http") sawDualScheme = true;
+            if (k == "id" && v == "dev-win-0123456789") sawDualId = true;
+            CHECK(k != "token");
+        }
+        CHECK(sawDualUrl && sawDualHost && sawDualPort && sawDualScheme && sawDualId);
+
         const std::string tsLabel = "TailRemoteTS-" + std::to_string(GetCurrentProcessId());
         const std::wstring tsExpected = buildDirectMdnsInstanceName(tsLabel);
-        CHECK(adv.start(tsLabel, {}, 7443, {}, serveUrl));
+        CHECK(adv.start(tsLabel, {}, 7443, {}, serveUrl, devId1));
         CHECK(adv.isAdvertising());
 
         auto resolveTailscale = [&](const std::wstring& fullName) -> bool {
@@ -272,6 +302,7 @@ int main() {
             struct TsState {
                 HANDLE event = nullptr;
                 FnFree freeFn = nullptr;
+                std::wstring expectedId;
                 DNS_SERVICE_CANCEL cancel{};
                 std::atomic<bool> ok{false};
                 std::atomic<int> refs{2};
@@ -284,16 +315,17 @@ int main() {
                 static VOID WINAPI cb(DWORD status, PVOID ctx, PDNS_SERVICE_INSTANCE inst) {
                     auto* s = static_cast<TsState*>(ctx);
                     if (status == ERROR_SUCCESS && inst) {
-                        bool sawOs = false, sawUrl = false, sawBad = false;
+                        bool sawOs = false, sawUrl = false, sawId = false, sawBad = false;
                         for (DWORD i = 0; i < inst->dwPropertyCount; ++i) {
                             if (!inst->keys[i] || !inst->values[i]) continue;
                             std::wstring k(inst->keys[i]);
                             std::wstring v(inst->values[i]);
                             if (k == L"os" && v == L"Windows") sawOs = true;
                             if (k == L"url" && v == L"https://win-box.tail1234.ts.net:7443") sawUrl = true;
+                            if (k == L"id" && v == s->expectedId) sawId = true;
                             if (k == L"host" || k == L"port" || k == L"scheme" || k == L"token") sawBad = true;
                         }
-                        if (inst->wPort == 7443 && sawOs && sawUrl && !sawBad) {
+                        if (inst->wPort == 7443 && sawOs && sawUrl && sawId && !sawBad) {
                             s->ok.store(true, std::memory_order_release);
                         }
                         if (s->freeFn) s->freeFn(inst);
@@ -306,6 +338,7 @@ int main() {
             auto* st = new TsState();
             st->event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             st->freeFn = fnFree;
+            st->expectedId.assign(devId1.begin(), devId1.end());
 
             DNS_SERVICE_RESOLVE_REQUEST rreq{};
             rreq.Version = DNS_QUERY_REQUEST_VERSION1;
@@ -374,6 +407,34 @@ int main() {
         CHECK(explicitTrueWithTS.enabled);
         CHECK(explicitTrueWithTS.port == 8444);
         CHECK(explicitTrueWithTS.token == "B4M7N9");
+    }
+
+    // CLI status action selection for Direct Network bind errors
+    {
+        auto actionsFor = [](const char* json) {
+            auto doc = JsonDoc::parse(json);
+            return cli::collectStatusActions(doc);
+        };
+        auto a1 = actionsFor(R"({"url":"","networkError":"Tailscale is not connected","displays":[{"id":"d1"}],"direct":{"enabled":false,"port":7444,"error":"Could not bind Direct Network port 7444"}})");
+        CHECK(a1.size() == 1 && a1[0] == "Could not bind Direct Network port 7444");
+
+        auto a2 = actionsFor(R"({"url":"https://pc.ts.net:7443","networkError":"","displays":[{"id":"d1"}],"direct":{"enabled":false,"port":7444,"error":"Could not bind Direct Network port 7444"}})");
+        CHECK(a2.empty());
+
+        auto a3 = actionsFor(R"({"url":"","networkError":"Tailscale is not connected","displays":[{"id":"d1"}],"direct":{"enabled":false,"port":7444}})");
+        CHECK(a3.size() == 1 && a3[0] == "Tailscale is not connected");
+
+        auto a4 = actionsFor(R"({"url":"","networkError":"","displays":[{"id":"d1"}],"direct":{"enabled":false}})");
+        CHECK(a4.size() == 1 && a4[0] == "Connect Tailscale and enable HTTPS on your tailnet.");
+
+        auto a5 = actionsFor(R"({"url":"","networkError":"Tailscale is not installed","displays":[{"id":"d1"}],"direct":{"enabled":true,"port":8444}})");
+        CHECK(a5.empty());
+
+        auto a6 = actionsFor(R"({"url":"","networkError":"Tailscale is not connected","displays":[{"id":"d1"}],"direct":{"enabled":true,"port":7444,"error":"Could not bind Direct Network port 7444"}})");
+        CHECK(a6.size() == 1 && a6[0] == "Could not bind Direct Network port 7444");
+
+        auto a7 = actionsFor(R"({"url":"","networkError":"Tailscale is not connected","displays":[],"direct":{"enabled":false,"port":7444,"error":"Could not bind Direct Network port 7444"}})");
+        CHECK(a7.size() == 2 && a7[0] == "Could not bind Direct Network port 7444");
     }
 
     std::puts("test_direct_network: ALL PASSED");

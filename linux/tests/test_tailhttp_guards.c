@@ -150,7 +150,7 @@ typedef struct {
     const char *file_path;
 } head_test_ctx_t;
 
-static void head_test_handler(tailhttp_conn_t *conn, const tailhttp_req_t *req, void *userdata) {
+static void head_test_handler(tailhttp_conn_t *conn, tailhttp_req_t *req, void *userdata) {
     head_test_ctx_t *ctx = (head_test_ctx_t *)userdata;
     if (strcmp(req->path, "/bytes") == 0) {
         tailhttp_send_bytes(conn, 200, "text/plain", "PAYLOAD_BYTES_12345", 19, NULL);

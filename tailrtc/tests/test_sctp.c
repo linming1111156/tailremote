@@ -1,5 +1,7 @@
 #include "sctp/support.h"
 
+void test_sctp_receive_credit_and_gap_limit(void);
+void test_sctp_input_burst_across_loss(void);
 void test_sctp_input_loss_reorder_soak(void);
 void test_sctp_bidirectional_loss_recovery(void);
 void test_abort_vtag_validation(void);
@@ -490,11 +492,70 @@ static void test_interactive_immediate_sack(void)
                 CHECK(server.wire->head == server.wire->tail);
             } else if (seq == 1) {
                 CHECK(server.wire->head == server.wire->tail);
+                CHECK(tailrtc_sctp_next_timeout_ms(server.sctp, now + 35) == 15ULL);
+                tailrtc_sctp_tick(server.sctp, now + 50);
+                CHECK(server.wire->head - server.wire->tail == 1);
+                server.wire->tail = server.wire->head;
                 break;
             }
             now += 2;
         }
     }
+
+    uint8_t bundled[128];
+    uint8_t c1[28] = {0, 3, 0, 26};
+    uint8_t c2[28] = {0, 3, 0, 26};
+    put_be32(c1 + 4, tsn); put_be16(c1 + 8, 0); put_be16(c1 + 10, 4); put_be32(c1 + 12, 53);
+    put_be32(c2 + 4, tsn + 1); put_be16(c2 + 8, 0); put_be16(c2 + 10, 5); put_be32(c2 + 12, 53);
+    uint8_t both[56];
+    memcpy(both, c1, 28);
+    memcpy(both + 28, c2, 28);
+    size_t blen = build_raw_sctp_pkt(bundled, sizeof(bundled), vtag, both, sizeof(both));
+    tsn += 2;
+    server.wire->tail = server.wire->head;
+    CHECK(tailrtc_sctp_feed_packet(server.sctp, bundled, blen, now + 60) == 0);
+    CHECK(server.wire->head - server.wire->tail == 1);
+    CHECK(get_be32(server.wire->pkts[server.wire->tail % WIRE_CAP].data + 16) == tsn - 1);
+    server.wire->tail = server.wire->head;
+
+    uint8_t frag_pkt[1400];
+    uint8_t frag_body[1024];
+    memset(frag_body, 0x42, sizeof(frag_body));
+    uint8_t fchunk[16 + 1024];
+    memset(fchunk, 0, sizeof(fchunk));
+    put_be16(fchunk + 2, 16 + 1024);
+    put_be16(fchunk + 8, 0);
+    put_be16(fchunk + 10, 6);
+    put_be32(fchunk + 12, 53);
+    memcpy(fchunk + 16, frag_body, sizeof(frag_body));
+
+    fchunk[1] = 0x02u;
+    put_be32(fchunk + 4, tsn++);
+    blen = build_raw_sctp_pkt(frag_pkt, sizeof(frag_pkt), vtag, fchunk, sizeof(fchunk));
+    CHECK(tailrtc_sctp_feed_packet(server.sctp, frag_pkt, blen, now + 70) == 0);
+    CHECK(server.wire->head == server.wire->tail);
+
+    fchunk[1] = 0x00u;
+    put_be32(fchunk + 4, tsn++);
+    blen = build_raw_sctp_pkt(frag_pkt, sizeof(frag_pkt), vtag, fchunk, sizeof(fchunk));
+    CHECK(tailrtc_sctp_feed_packet(server.sctp, frag_pkt, blen, now + 71) == 0);
+    CHECK(server.wire->head - server.wire->tail == 1);
+    server.wire->tail = server.wire->head;
+
+    fchunk[1] = 0x01u;
+    put_be32(fchunk + 4, tsn++);
+    blen = build_raw_sctp_pkt(frag_pkt, sizeof(frag_pkt), vtag, fchunk, sizeof(fchunk));
+    CHECK(tailrtc_sctp_feed_packet(server.sctp, frag_pkt, blen, now + 72) == 0);
+    CHECK(server.wire->head - server.wire->tail == 1);
+    CHECK(get_be32(server.wire->pkts[server.wire->tail % WIRE_CAP].data + 16) == tsn - 1);
+    server.wire->tail = server.wire->head;
+
+    const uint8_t key_ev[5] = {5, 0, 0, 1, 'k'};
+    blen = build_data_pkt(packet, sizeof(packet), vtag, tsn++, 4, 0, 53, 3, key_ev, sizeof(key_ev));
+    CHECK(tailrtc_sctp_feed_packet(server.sctp, packet, blen, now + 75) == 0);
+    CHECK(server.wire->head - server.wire->tail == 1);
+    CHECK(get_be32(server.wire->pkts[server.wire->tail % WIRE_CAP].data + 16) == tsn - 1);
+
     sctp_ep_destroy(&server);
 }
 
@@ -597,6 +658,8 @@ int main(void)
     sctp_ep_destroy(&cli);
     sctp_ep_destroy(&srv);
 
+    test_sctp_receive_credit_and_gap_limit();
+    test_sctp_input_burst_across_loss();
     test_sctp_input_loss_reorder_soak();
     test_sctp_bidirectional_loss_recovery();
     test_abort_vtag_validation();

@@ -8,7 +8,11 @@ namespace {
 std::vector<int> visibleInteractiveIds() {
     std::vector<int> ids{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole, TsGetTailscale,
                          TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
-    for (int id = FirstPeer; id < int(controls.size()); ++id) ids.push_back(id);
+    for (int id = FirstPeer; id < int(controls.size()); ++id) {
+        size_t idx = size_t(id - FirstPeer);
+        if (idx < peers.size() && peerHasAction(peers[idx]))
+            ids.push_back(id);
+    }
     ids.insert(ids.end(), {FooterVersion, RemoteUnlock, Login, RecordSessions});
     std::erase_if(ids, [](int id) { return id < 0 || id >= int(controls.size()) || !controls[id].visible; });
     return ids;
@@ -65,9 +69,13 @@ std::wstring nameFor(int id) {
     default: break;
     }
     if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size()) {
+        const auto &peer = peers[id - FirstPeer];
+        if (!peer.available && peer.canWake) {
+            return peer.name + L", " + T(tv::i18n::Key::DeviceWakeBtn);
+        }
         return tv::i18n::format(
             T(stalePeers ? tv::i18n::Key::DeviceAccessibleLastSeenFmt : tv::i18n::Key::DeviceAccessibleOnlineFmt),
-            L"{name}", peers[id - FirstPeer].name);
+            L"{name}", peer.name);
     }
     if (id >= 0 && id < int(controls.size()) && !controls[id].text.empty()) {
         return controls[id].text;
@@ -88,6 +96,10 @@ void setBstrVariant(VARIANT *out, const std::wstring &s) {
 }
 
 bool clippedControlClientRect(HWND hwnd, int id, RECT &out) {
+    if (id >= FirstPeer && size_t(id - FirstPeer) < peers.size() && !peers[id - FirstPeer].available) {
+        out = peerActionButtonRect(size_t(id - FirstPeer));
+        return out.right > out.left && out.bottom > out.top;
+    }
     const auto &c = controls[id];
     out = c.rect;
     if (!c.scrollable) {
@@ -447,7 +459,7 @@ private:
         if (!root_ || !root_->hwnd()) return -1;
         if (!peerDns_.empty()) {
             for (size_t i = 0; i < peers.size(); ++i) {
-                if (peers[i].dns == peerDns_) {
+                if (peers[i].dns == peerDns_ && peerHasAction(peers[i])) {
                     int idx = FirstPeer + int(i);
                     return (idx < int(controls.size()) && controls[idx].visible) ? idx : -1;
                 }

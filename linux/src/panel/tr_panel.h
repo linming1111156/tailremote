@@ -15,6 +15,7 @@ typedef struct {
     uint64_t fuzz_seed;             /* Deterministic PRNG seed for UI fuzz mode */
     int fuzz_steps;                 /* Number of UI fuzz actions (0 = interactive) */
     bool preview_update_sheet;      /* Open the in-panel update notes sheet on launch */
+    bool no_tray;                   /* Disable StatusNotifierItem tray & single-instance D-Bus */
 } tr_panel_config_t;
 
 /*

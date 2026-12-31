@@ -99,7 +99,6 @@ final class DropTargetTests: XCTestCase {
             body: Data(),
             local: true,
             direct: false,
-            directToken: nil,
             clientIP: nil,
             hostHeader: "127.0.0.1:17581",
             query: ["x": "0.5"]
@@ -114,7 +113,6 @@ final class DropTargetTests: XCTestCase {
             body: Data(),
             local: true,
             direct: false,
-            directToken: nil,
             clientIP: nil,
             hostHeader: "127.0.0.1:17581",
             query: ["x": "nan", "y": "0.5"]
@@ -129,7 +127,6 @@ final class DropTargetTests: XCTestCase {
             body: Data(),
             local: true,
             direct: false,
-            directToken: nil,
             clientIP: nil,
             hostHeader: "127.0.0.1:17581",
             query: ["x": "0.5", "y": "0.5"]
@@ -149,7 +146,6 @@ final class DropTargetTests: XCTestCase {
             body: Data("{\"x\":0.25,\"y\":0.75}".utf8),
             local: true,
             direct: false,
-            directToken: nil,
             clientIP: nil,
             hostHeader: "127.0.0.1:17581"
         )

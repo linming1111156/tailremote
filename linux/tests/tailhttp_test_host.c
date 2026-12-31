@@ -57,7 +57,7 @@ static bool is_streaming_cb(const tailhttp_req_t *req, void *userdata) {
     return strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/upload") == 0;
 }
 
-static void on_request_cb(tailhttp_conn_t *conn, const tailhttp_req_t *req, void *userdata) {
+static void on_request_cb(tailhttp_conn_t *conn, tailhttp_req_t *req, void *userdata) {
     host_ctx_t *ctx = (host_ctx_t *)userdata;
 
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/ping") == 0) {

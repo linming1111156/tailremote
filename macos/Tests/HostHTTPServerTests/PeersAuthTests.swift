@@ -63,9 +63,9 @@ final class PeersAuthTests: XCTestCase {
     private func assertPeerPayload(_ data: Data) throws {
         let obj = try JSONSerialization.jsonObject(with: data)
         let arr = try XCTUnwrap(obj as? [[String: Any]])
-        XCTAssertEqual(arr.count, 1)
-        let row = arr[0]
-        XCTAssertEqual(row["id"] as? String, "peer-1")
+        XCTAssertEqual(arr.count, 2)
+        let row = try XCTUnwrap(arr.first { $0["id"] as? String == "peer-1" })
+        XCTAssertEqual(row["deviceId"] as? String, "01234567-89ab-cdef-0123-456789abcdef")
         XCTAssertEqual(row["name"] as? String, "Studio")
         XCTAssertEqual(row["dns"] as? String, "studio.ts.net")
         XCTAssertEqual(row["os"] as? String, "macOS")
@@ -74,6 +74,9 @@ final class PeersAuthTests: XCTestCase {
         XCTAssertEqual(row["available"] as? Bool, true)
         XCTAssertEqual(row["canWake"] as? Bool, true)
         XCTAssertEqual(row["viewing"] as? Bool, false)
+
+        let legacyRow = try XCTUnwrap(arr.first { $0["id"] as? String == "peer-legacy" })
+        XCTAssertNil(legacyRow["deviceId"])
     }
 
     func testPeersEndpointAuthBoundaries() async throws {
@@ -90,8 +93,17 @@ final class PeersAuthTests: XCTestCase {
             "Online": true,
             "TailscaleIPs": ["100.64.0.20"],
         ]))
+        let legacyNode = try XCTUnwrap(TSAccess.Node(dictionary: [
+            "ID": "peer-legacy",
+            "HostName": "Legacy",
+            "DNSName": "legacy.ts.net.",
+            "OS": "linux",
+            "Online": true,
+            "TailscaleIPs": ["100.64.0.21"],
+        ]))
         let samplePeer = DesktopPeer(
             id: "peer-1",
+            deviceId: "01234567-89ab-cdef-0123-456789abcdef",
             name: "Studio",
             hostName: "Studio",
             available: true,
@@ -102,6 +114,17 @@ final class PeersAuthTests: XCTestCase {
             url: URL(string: "https://studio.ts.net:7443"),
             lan: [LANInterface(mac: "aa:bb:cc:dd:ee:ff", ip: "192.168.1.20", broadcast: "192.168.1.255", subnet: "192.168.1.0/24")]
         )
+        let legacyPeer = DesktopPeer(
+            id: "peer-legacy",
+            name: "Legacy",
+            hostName: "Legacy",
+            available: true,
+            latencyMs: 12,
+            networkPath: "direct",
+            viewing: false,
+            deviceType: "desktop",
+            url: URL(string: "https://legacy.ts.net:7443")
+        )
 
         let directPort = try unusedPort()
         let directToken = "A3K9M7"
@@ -110,11 +133,11 @@ final class PeersAuthTests: XCTestCase {
             controller.access = TSAccess(
                 url: URL(string: "https://mac.ts.net:7443")!,
                 addresses: ["100.64.0.10"],
-                peers: [sampleNode]
+                peers: [sampleNode, legacyNode]
             )
             controller.directConfig = DirectNetworkConfig(enabled: true, port: directPort, token: directToken)
             controller.peersDiscoverer = { nodes, _ in
-                PeerDiscovery.peersJSONPayload(peers: [samplePeer], nodes: nodes)
+                PeerDiscovery.peersJSONPayload(peers: [samplePeer, legacyPeer], nodes: nodes)
             }
             return controller
         }
@@ -153,6 +176,27 @@ final class PeersAuthTests: XCTestCase {
         XCTAssertEqual(localResp.status, 200)
         try assertPeerPayload(localResp.body)
 
+        let deviceResp = try request(
+            "/api/device",
+            hostHeader: "127.0.0.1:\(mainPort)",
+            headers: ["X-TailRemote-Local": srv.localKey],
+            on: mainPort
+        )
+        XCTAssertEqual(deviceResp.status, 200)
+        let deviceDict = try XCTUnwrap(try JSONSerialization.jsonObject(with: deviceResp.body) as? [String: Any])
+        let deviceId = try XCTUnwrap(deviceDict["deviceId"] as? String)
+        XCTAssertTrue(SettingsStore.isValidDeviceID(deviceId))
+
+        let statusResp = try request(
+            "/api/status",
+            hostHeader: "127.0.0.1:\(mainPort)",
+            headers: ["X-TailRemote-Local": srv.localKey],
+            on: mainPort
+        )
+        XCTAssertEqual(statusResp.status, 200)
+        let statusDict = try XCTUnwrap(try JSONSerialization.jsonObject(with: statusResp.body) as? [String: Any])
+        XCTAssertEqual(statusDict["deviceId"] as? String, deviceId)
+
         // 2. Tailscale-authenticated remote request -> 200
         let tsResp = try request(
             "/api/peers",
@@ -164,10 +208,11 @@ final class PeersAuthTests: XCTestCase {
         try assertPeerPayload(tsResp.body)
 
         // 3. Direct Network authenticated remote request -> 403
+        let login = try request("/T/\(directToken)", hostHeader: "127.0.0.1:\(directPort)", on: directPort)
         let directAuthResp = try request(
             "/api/peers",
             hostHeader: "127.0.0.1:\(directPort)",
-            headers: ["Cookie": "tr_direct=\(directToken)"],
+            headers: ["Cookie": try login.sessionCookie()],
             on: directPort
         )
         XCTAssertEqual(directAuthResp.status, 403)

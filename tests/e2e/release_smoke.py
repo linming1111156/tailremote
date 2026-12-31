@@ -4,7 +4,9 @@
 Verifies release-blocking invariants against a running TailRemote host
 using Headless Chrome over CDP (zero third-party Python dependencies):
 
-  1. Page & Assets  - 0 JS console.error / pageerror and 0 HTTP >= 400 responses
+  1. Page & Assets  - no console, page or HTTP errors with browser storage blocked
+  1a. Direct        - --direct checks TLS 1.2 SPKI and HTTP code login on one port
+  1b. Device ID     - matching 32-hex or UUID deviceId on /api/device and /api/status
   2. Video WebRTC   - inbound-rtp video framesDecoded >= 15,
                       frameWidth >= min(1920, expected_pixel_width), and
                       /api/status displays has >= 1 display with positive dimensions
@@ -24,6 +26,7 @@ using Headless Chrome over CDP (zero third-party Python dependencies):
                       paste-sync preservation (plus native HTML & PNG on local hosts)
 
 Usage:
+  python3 tests/e2e/release_smoke.py --url http://127.0.0.1:17581 --direct --skip-virtual-display
   python3 tests/e2e/release_smoke.py --url http://127.0.0.1:17581
   python3 tests/e2e/release_smoke.py --url https://<host>.ts.net:7443 --skip-audio-tone
   python3 tests/e2e/release_smoke.py --url https://<host>.ts.net:7443 --tone-cmd "ssh host ..."
@@ -35,6 +38,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -55,6 +59,7 @@ if __package__:
     from .smoke.stream_mode import run_stream_mode_upgrade_smoke
     from .smoke.video_cadence import run_video_cadence_smoke
     from .smoke.virtual_display import run_virtual_display_smoke
+    from .smoke.web_auth_checks import unlock_direct
     from .smoke.web_harness import find_chrome, launch_chrome
 else:
     from smoke import CheckResult, is_loopback_url
@@ -64,6 +69,7 @@ else:
     from smoke.stream_mode import run_stream_mode_upgrade_smoke
     from smoke.video_cadence import run_video_cadence_smoke
     from smoke.virtual_display import run_virtual_display_smoke
+    from smoke.web_auth_checks import unlock_direct
     from smoke.web_harness import find_chrome, launch_chrome
 
 
@@ -111,21 +117,23 @@ def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = N
         return json.loads(resp.read().decode("utf-8"))
 
 
-def resolve_viewer_target(url: str) -> tuple[str, Callable[[], None]]:
+def resolve_viewer_target(url: str, check_direct: bool) -> tuple[str, str | None, Callable[[], None]]:
     """Resolve the viewer URL and return a callback to restore local Direct Network settings."""
     noop: Callable[[], None] = lambda: None
+    if check_direct and (code := os.environ.get("TAILREMOTE_DIRECT_CODE")):
+        return url, code, noop
     if not is_loopback_url(url):
-        return url, noop
+        return url, None, noop
 
     parsed = urllib.parse.urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     try:
         status = _http_json(f"{origin}/api/status")
     except Exception:
-        return url, noop
+        return url, None, noop
 
     if not (status.get("sameDevice") and status.get("localSettings")):
-        return url, noop
+        return url, None, noop
 
     direct = status.get("direct") or {}
     was_enabled = bool(direct.get("enabled"))
@@ -153,6 +161,8 @@ def resolve_viewer_target(url: str) -> tuple[str, Callable[[], None]]:
                 origin=origin,
             )
 
+        if check_direct:
+            return f"http://127.0.0.1:{direct['port']}", direct.get("token"), restore
         urls = direct.get("urls") or []
         if not urls and direct.get("port") and direct.get("token"):
             urls = [f"http://127.0.0.1:{direct['port']}/?token={direct['token']}"]
@@ -165,7 +175,7 @@ def resolve_viewer_target(url: str) -> tuple[str, Callable[[], None]]:
             restore()
         raise
 
-    return str(urls[0]), restore
+    return str(urls[0]), None, restore
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +184,11 @@ def resolve_viewer_target(url: str) -> tuple[str, Callable[[], None]]:
 
 PRELOAD_SCRIPT = r"""
 (() => {
+  for (const key of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(window, key, {
+      get() { throw new DOMException("blocked", "SecurityError"); }
+    });
+  }
   window.__smoke = {
     pointerSeq: 0,
     peer: null,
@@ -188,6 +203,12 @@ PRELOAD_SCRIPT = r"""
     const resp = await origFetch(...args);
     try {
       const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
+      if (resp.ok && resp.url === location.origin + '/api/auth-info' && (args[1]?.method || 'GET') === 'GET') {
+        window.__smoke.authInfo = await resp.clone().json();
+      }
+      if (resp.ok && resp.url === location.origin + '/api/auth' && args[1]?.method === 'POST') {
+        window.__smoke.auth = { request: JSON.parse(args[1].body), response: await resp.clone().json() };
+      }
       if (url.includes('/api/offer') && resp.ok) {
         const body = await resp.clone().json();
         const sid = body?.sessionID || body?.id;
@@ -223,6 +244,8 @@ PRELOAD_SCRIPT = r"""
 
 @dataclass
 class PageDiagnostics:
+    direct_origin: str | None = None
+    challenged: bool = False
     console_errors: list[str] = field(default_factory=list)
     page_errors: list[str] = field(default_factory=list)
     http_errors: list[str] = field(default_factory=list)
@@ -250,6 +273,12 @@ class PageDiagnostics:
             resp = params.get("response") or {}
             status = int(resp.get("status") or 0)
             url = str(resp.get("url") or "")
+            if self.direct_origin:
+                if status == 401 and not self.challenged and url == f"{self.direct_origin}/api/status":
+                    self.challenged = True
+                    return
+                if status in (409, 429) and url == f"{self.direct_origin}/api/pair-request":
+                    return
             if status >= 400:
                 with self.lock:
                     self.http_errors.append(f"HTTP {status} {url}")
@@ -277,7 +306,12 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
     results: list[CheckResult] = []
 
     try:
-        target_url, restore_direct = resolve_viewer_target(args.url)
+        target_url, code, restore_direct = resolve_viewer_target(args.url, args.direct)
+        if args.direct:
+            parsed = urllib.parse.urlsplit(target_url)
+            if not code or parsed.scheme != "http" or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+                raise RuntimeError("--direct needs a local management URL or HTTP root URL with TAILREMOTE_DIRECT_CODE")
+            target_url = target_url.rstrip("/")
         chrome_proc, ws_url = launch_chrome(
             chrome_path,
             profile_dir,
@@ -296,7 +330,7 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
             {"targetId": page_target["targetId"], "flatten": True},
         )["sessionId"]
 
-        diag = PageDiagnostics()
+        diag = PageDiagnostics(direct_origin=target_url if args.direct else None)
         cdp.on_event(diag.handle_event)
 
         cdp.call("Page.enable", session_id=session_id)
@@ -313,6 +347,10 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         cdp.on_event(on_load)
         cdp.call("Page.navigate", {"url": target_url}, session_id=session_id)
         load_event.wait(timeout=args.timeout)
+        if args.direct:
+            results.append(unlock_direct(cdp, session_id, target_url, code, args.timeout))
+            if not diag.challenged:
+                raise RuntimeError("Missing initial Direct HTTP 401 challenge")
 
         # Wait for WebRTC before checking page diagnostics.
         deadline = time.monotonic() + args.timeout
@@ -361,28 +399,19 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
 
         time.sleep(0.3)
 
-        # ---- Check 1: Page & Assets ----
-        with diag.lock:
-            n_console = len(diag.console_errors)
-            n_page = len(diag.page_errors)
-            n_http = len(diag.http_errors)
-            sample_errs = (diag.http_errors + diag.page_errors + diag.console_errors)[:3]
-        c1_ok = (n_console == 0 and n_page == 0 and n_http == 0)
-        c1_detail = f"console.error={n_console}, pageerror={n_page}, http>=400={n_http}"
-        if sample_errs:
-            c1_detail += f" ({'; '.join(sample_errs)})"
-        results.append(CheckResult("1. Page & Assets", c1_ok, c1_detail))
-
         # ---- Check 2: Video WebRTC ----
         expected_pixel_width = 1280
         display_count = 0
         valid_display_count = 0
+        device_ok = False
         try:
             display_info = cdp.evaluate(
                 """(async () => {
                   const resp = await fetch('/api/status', { cache: 'no-store' });
                   if (!resp.ok) return null;
                   const data = await resp.json();
+                  const device = await fetch('/api/device', { cache: 'no-store' });
+                  const identity = device.ok ? await device.json() : null;
                   const displays = Array.isArray(data?.displays) ? data.displays : [];
                   const validDisplays = displays.filter(d =>
                     Number(d?.width) > 0 &&
@@ -396,6 +425,8 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
                     || displays.find(d => d.primary)
                     || displays[0];
                   return {
+                    deviceId: identity?.deviceId,
+                    statusId: data?.deviceId,
                     displayCount: displays.length,
                     validDisplayCount: validDisplays.length,
                     pixelWidth: active ? (active.pixelWidth || active.width || 0) : 0,
@@ -403,6 +434,12 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
                 })()""",
                 session_id,
             ) or {}
+            device_id = display_info.get("deviceId")
+            device_ok = (
+                isinstance(device_id, str)
+                and device_id == display_info.get("statusId")
+                and re.fullmatch(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", device_id, re.I) is not None
+            )
             display_count = int(display_info.get("displayCount") or 0)
             valid_display_count = int(display_info.get("validDisplayCount") or 0)
             pw = int(display_info.get("pixelWidth") or 0)
@@ -411,6 +448,10 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         except Exception:
             pass
 
+        results.append(CheckResult(
+            "1b. Device ID", device_ok,
+            "matching deviceId" if device_ok else "invalid or unequal deviceId on /api/device and /api/status",
+        ))
         min_width = min(1920, expected_pixel_width)
         frames_decoded = int(video_stats.get("framesDecoded") or 0)
         frame_w = int(video_stats.get("frameWidth") or 0)
@@ -563,11 +604,26 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         # ---- Check 4b: Video Cadence (rVFC) ----
         results.append(run_video_cadence_smoke(cdp, session_id))
 
+        # ---- Check 1: Page & Assets ----
+        with diag.lock:
+            n_console = len(diag.console_errors)
+            n_page = len(diag.page_errors)
+            n_http = len(diag.http_errors)
+            sample_errs = (diag.http_errors + diag.page_errors + diag.console_errors)[:3]
+        c1_ok = (n_console == 0 and n_page == 0 and n_http == 0)
+        c1_detail = f"storage blocked, console.error={n_console}, pageerror={n_page}, unexpected HTTP>=400={n_http}"
+        if sample_errs:
+            c1_detail += f" ({'; '.join(sample_errs)})"
+        results.insert(0, CheckResult("1. Page & Assets", c1_ok, c1_detail))
+
         # ---- Check 5: CLI 0-JSON ----
         results.append(run_cli_smoke(args))
 
         # ---- Check 6: Virtual Display /mode ----
-        results.append(run_virtual_display_smoke(cdp, session_id))
+        if args.skip_virtual_display:
+            results.append(CheckResult("6. Virtual /mode", True, "--skip-virtual-display", skipped=True, status_label="SKIP"))
+        else:
+            results.append(run_virtual_display_smoke(cdp, session_id))
 
         # ---- Check 7 (optional): Clipboard Roundtrip & Preservation ----
         if args.clipboard:
@@ -604,6 +660,8 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
 
 def run_cli_smoke(args: argparse.Namespace) -> CheckResult:
     """Verify `tailremote status` outputs human-readable text (never raw JSON)."""
+    if is_loopback_url(args.url) and urllib.parse.urlsplit(args.url).port != 17581:
+        return CheckResult("5. CLI 0-JSON", True, "isolated host port", skipped=True, status_label="SKIP")
     if not args.cli and not is_loopback_url(args.url):
         return CheckResult(
             "5. CLI 0-JSON",
@@ -672,6 +730,8 @@ def print_summary(url: str, results: list[CheckResult], elapsed_s: float, expect
 def main() -> int:
     parser = argparse.ArgumentParser(description="TailRemote pre-release E2E smoke gate")
     parser.add_argument("--url", required=True, help="Viewer URL (e.g. http://127.0.0.1:17581 or https://<host>.ts.net:7443)")
+    parser.add_argument("--direct", action="store_true", help="Check Direct TLS and HTTP login via local management URL or Direct URL with TAILREMOTE_DIRECT_CODE")
+    parser.add_argument("--skip-virtual-display", action="store_true", help="Skip virtual display creation and mode changes")
     parser.add_argument("--skip-audio-tone", action="store_true", help="Skip playing the 440Hz tone (e.g. remote host without audio playback)")
     parser.add_argument("--clipboard", action="store_true", help="Run optional Check 7 (/api/clipboard roundtrip and preservation; mutates host clipboard)")
     parser.add_argument("--tone-cmd", default=None, help="Custom shell command to play a 440Hz tone on the host (e.g. over SSH)")
@@ -689,7 +749,7 @@ def main() -> int:
         return 1
 
     elapsed = time.monotonic() - start
-    expected_checks = 9 if args.clipboard else 8
+    expected_checks = 9 + args.clipboard + args.direct
     print_summary(args.url, results, elapsed, expected_checks)
     return 0 if (len(results) == expected_checks and all(r.passed for r in results)) else 1
 

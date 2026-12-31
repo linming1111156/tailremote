@@ -367,4 +367,62 @@ final class TSAccessServeResilienceTests: XCTestCase {
             XCTAssertTrue(accessError.preservesRemoteOrigin)
         }
     }
+
+    @MainActor
+    func testTailnetRecoveryCancelsSleepWhenAutoRecoveryDisabledAndResumesWhenEnabled() async {
+        var autoRecover = true
+        var attempts = 0
+        let enteredSleep = expectation(description: "entered retry sleep")
+        let cancelledSleep = expectation(description: "retry sleep cancelled")
+        let resumedConnected = expectation(description: "resumed recovery connected")
+        var blockFirstSleep = true
+
+        let controller = TailnetRecoveryController(
+            wakeDelay: .milliseconds(1),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .seconds(60),
+            fastRetryCount: 2,
+            slowRetryInterval: .seconds(60),
+            shouldAutoRecover: { autoRecover },
+            sync: {
+                attempts += 1
+                resumedConnected.fulfill()
+                return true
+            },
+            sleep: { duration in
+                if blockFirstSleep {
+                    blockFirstSleep = false
+                    enteredSleep.fulfill()
+                    do {
+                        try await Task.sleep(for: duration)
+                    } catch {
+                        cancelledSleep.fulfill()
+                        throw error
+                    }
+                }
+            }
+        )
+
+        controller.updateConnectionState(connected: false)
+        await fulfillment(of: [enteredSleep], timeout: 2.0)
+        XCTAssertTrue(controller.isRecovering)
+
+        autoRecover = false
+        controller.reconcileAutoRecovery(isConnected: false)
+        await fulfillment(of: [cancelledSleep], timeout: 2.0)
+        XCTAssertFalse(controller.isRecovering)
+
+        controller.handleWake()
+        controller.handleNetworkSatisfied(isConnected: false)
+        XCTAssertFalse(controller.isRecovering)
+        XCTAssertEqual(attempts, 0)
+
+        autoRecover = true
+        controller.reconcileAutoRecovery(isConnected: false)
+        await fulfillment(of: [resumedConnected], timeout: 2.0)
+        await Task.yield()
+
+        XCTAssertFalse(controller.isRecovering)
+        XCTAssertEqual(attempts, 1)
+    }
 }

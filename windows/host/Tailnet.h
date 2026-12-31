@@ -246,7 +246,7 @@ inline std::string resolvePeerDisplayName(
 bool isTailscaleInstalled();
 bool tailscale(std::wstring args, std::string& out, std::string& err, TailnetErrKind* kindOut = nullptr);
 struct TailnetPeer {
-    std::string id, name, hostName, dns, os, curAddr, peerRelay, relay, url, deviceType, lastSeen;
+    std::string id, deviceId, name, hostName, dns, os, curAddr, peerRelay, relay, url, deviceType, lastSeen;
     bool online = true;
     bool active = false;
     bool available = true;

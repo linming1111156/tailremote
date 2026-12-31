@@ -147,6 +147,9 @@ class MacOSReleaseContractTest(unittest.TestCase):
                 if [[ "$1" == "notarytool" && "${{STUB_NOTARY_FAIL:-0}}" == "1" ]]; then
                     exit 1
                 fi
+                if [[ "$1" == "notarytool" && "$2" == "submit" ]]; then
+                    echo '{{"status":"Accepted","id":"stub-notary-id"}}'
+                fi
                 if [[ "$1" == "stapler" && "$2" == "staple" ]]; then
                     [[ "$is_dmg" == "0" && "${{STUB_STAPLE_APP_FAIL:-0}}" == "1" ]] && exit 1
                     [[ "$is_dmg" == "1" && "${{STUB_STAPLE_DMG_FAIL:-0}}" == "1" ]] && exit 1

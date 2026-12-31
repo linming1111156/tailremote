@@ -4,7 +4,7 @@ import ApplicationServices
 extension HostController {
     private static let supportedFrameRates = [30, 60, 90, 120]
 
-    private static func normalizeClientIP(_ raw: String?) -> String? {
+    static func normalizeClientIP(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let normalized = DirectNetwork.normalizeMappedIPv4(raw).lowercased()
         return normalized.isEmpty ? nil : normalized
@@ -13,7 +13,7 @@ extension HostController {
     func authorizeSessionAccess(_ req: HostRequest, sessionID: String) throws {
         if req.local { return }
         let callerIP = Self.normalizeClientIP(req.clientIP)
-        if media.sessionAccess(sessionID: sessionID, callerIP: callerIP, direct: req.direct) == .forbidden {
+        if media.sessionAccess(sessionID: sessionID, callerIP: callerIP, direct: req.direct, authorization: req.authorization) == .forbidden {
             throw PlatformError("Session access denied.", status: 403)
         }
     }
@@ -28,6 +28,9 @@ extension HostController {
                 "deviceType": Self.localDeviceType,
                 "viewing": media.hasViewer(address: req.clientIP),
             ]
+            if let deviceId = Self.localDeviceID {
+                devicePayload["deviceId"] = deviceId
+            }
             if !req.direct {
                 devicePayload["lan"] = WakeOnLAN.activeLANInterfaces().map(\.dictionary)
             }
@@ -65,6 +68,7 @@ extension HostController {
             "networkError": networkError as Any, "displayError": displayError as Any,
             "screenRecording": system.screenRecording,
             "accessibility": AXIsProcessTrusted(),
+            "stylus": true,
             "launchAtLogin": system.launchAtLogin,
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(),
@@ -73,6 +77,10 @@ extension HostController {
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]
+        if TailRTCSession.tailVisionEnabled { status["supportsQualityMode"] = true }
+        if let deviceId = Self.localDeviceID {
+            status["deviceId"] = deviceId
+        }
         if !req.direct {
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
@@ -141,6 +149,7 @@ extension HostController {
         let display: CGDirectDisplayID
         let fps: Int
         let audio: Bool
+        let dataSaver: Bool
         let maxBitrateMbps: Int?
         let showCursor: Bool
         let codec: String?
@@ -190,6 +199,7 @@ extension HostController {
         let clientID: String? = rawClientID.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
         return ParsedOffer(
             sdp: sdp, display: display, fps: fps, audio: audio,
+            dataSaver: TailRTCSession.tailVisionEnabled ? try JSONObject.optBool(o, "dataSaver") ?? false : false,
             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
             codec: codec, preferredCodec: preferredCodec, hdr: hdr, hevcLevel: hevcLevel,
             maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection,
@@ -199,8 +209,9 @@ extension HostController {
 
     @inline(never)
     func handleOffer(_ req: HostRequest) async throws -> Any {
+        let clientIP = Self.normalizeClientIP(req.clientIP)
         if req.direct {
-            guard directConfig.enabled, req.directToken == directConfig.token else {
+            guard directConfig.enabled, req.authorization?.active == true else {
                 throw PlatformError("Direct access has expired.", status: 401)
             }
         }
@@ -226,16 +237,17 @@ extension HostController {
                         TSAccess.link(from: req.clientIP) { cont.resume(with: $0) }
                     }
                 }
-                hostIPs = link.hostIPs
+                hostIPs = link.hostIPs + (directConfig.enabled ? DirectNetwork.interfaces().map(\.address) : [])
                 viewer = link.viewer
             }
             let result = try await media.answer(
                 sdp: parsed.sdp, displayID: parsed.display, fps: parsed.fps,
-                maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
+                dataSaver: parsed.dataSaver, maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
                 codec: parsed.codec, preferredCodec: parsed.preferredCodec, hdr: parsed.hdr, hevcLevel: parsed.hevcLevel,
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
-                ownerClientIP: Self.normalizeClientIP(req.clientIP),
+                ownerClientIP: clientIP, authorization: req.authorization,
+                allowLAN: directConfig.enabled,
                 switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
             )
             return ["sessionID": result.sessionID, "sdp": result.sdp]
@@ -275,6 +287,7 @@ extension HostController {
             } else {
                 targetDisplay = nil
             }
+            let dataSaver = TailRTCSession.tailVisionEnabled ? try JSONObject.optBool(body, "dataSaver") : nil
             let maxBitrateMbps = try JSONObject.optInt(body, "maxBitrateMbps")
             let updateBitrate = try JSONObject.optBool(body, "updateBitrate") == true
             let fps = try JSONObject.optInt(body, "fps")
@@ -293,12 +306,12 @@ extension HostController {
             if let targetDisplay {
                 ok = try await media.switchDisplay(
                     sessionID: sessionID, displayID: targetDisplay,
-                    maxBitrateMbps: maxBitrateMbps, updateBitrate: updateBitrate,
+                    dataSaver: dataSaver, maxBitrateMbps: maxBitrateMbps, updateBitrate: updateBitrate,
                     fps: fps, showCursor: showCursor
                 )
             } else {
                 ok = try await media.updateStream(
-                    sessionID: sessionID, maxBitrateMbps: maxBitrateMbps,
+                    sessionID: sessionID, dataSaver: dataSaver, maxBitrateMbps: maxBitrateMbps,
                     updateBitrate: updateBitrate, fps: fps, showCursor: showCursor,
                     updateMaxSize: updateMaxSize, maxSize: maxWidth > 0 ? (maxWidth, maxHeight) : nil
                 )

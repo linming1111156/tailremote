@@ -134,20 +134,42 @@ def read_proc_metrics(pid: int) -> tuple[int, int] | None:
         return None
 
 
+def _hypr_sig_live(sig: str, env: dict[str, str]) -> bool:
+    if not sig or not shutil.which("hyprctl"):
+        return False
+    probe_env = env.copy()
+    probe_env["HYPRLAND_INSTANCE_SIGNATURE"] = sig
+    try:
+        r = subprocess.run(
+            ["hyprctl", "clients", "-j"],
+            env=probe_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+            check=False,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 def detect_hyprland_sig(env: dict[str, str]) -> str | None:
     if env.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        return env["HYPRLAND_INSTANCE_SIGNATURE"]
+        sig = env["HYPRLAND_INSTANCE_SIGNATURE"]
+        return sig if _hypr_sig_live(sig, env) else None
     xdg_rt = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     hypr_dir = Path(xdg_rt) / "hypr"
     if not hypr_dir.is_dir():
         return None
-    entries = sorted(p.name for p in hypr_dir.iterdir() if p.is_dir())
-    return entries[0] if entries else None
+    for entry in sorted(hypr_dir.iterdir()):
+        if entry.is_dir() and _hypr_sig_live(entry.name, env):
+            return entry.name
+    return None
 
 
-def hypr_window_exists(pid: int, env: dict[str, str]) -> bool:
+def hypr_window_exists(pid: int, env: dict[str, str]) -> bool | None:
     if not shutil.which("hyprctl") or not env.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        return False
+        return None
     try:
         out = subprocess.check_output(
             ["hyprctl", "clients", "-j"],
@@ -157,9 +179,11 @@ def hypr_window_exists(pid: int, env: dict[str, str]) -> bool:
             text=True,
         )
         clients = json.loads(out)
-        return any(int(c.get("pid", -1)) == pid for c in clients)
+        if not isinstance(clients, list):
+            return None
+        return any(isinstance(c, dict) and int(c.get("pid", -1)) == pid for c in clients)
     except Exception:
-        return False
+        return None
 
 
 def hypr_close_window(pid: int, env: dict[str, str]) -> bool:
@@ -174,7 +198,18 @@ def hypr_close_window(pid: int, env: dict[str, str]) -> bool:
             timeout=2.0,
             check=False,
         )
-        return r.returncode == 0
+        if r.returncode == 0:
+            return True
+        lua = f"local w=hl.get_window('pid:{pid}'); if w then hl.dispatch(hl.dsp.window.close({{window=w}})) end"
+        r2 = subprocess.run(
+            ["hyprctl", "eval", lua],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            check=False,
+        )
+        return r2.returncode == 0
     except Exception:
         return False
 
@@ -260,7 +295,7 @@ def run_l1_lifecycle(
             raise RuntimeError(f"L1 timed out before cycle {idx + 1}/{cycles}")
         with tempfile.TemporaryFile(mode="w+b") as out_f, tempfile.TemporaryFile(mode="w+b") as err_f:
             proc = subprocess.Popen(
-                [str(binary), "panel", "--port", str(mock_port)],
+                [str(binary), "panel", "--no-tray", "--port", str(mock_port)],
                 env=env,
                 stdout=out_f,
                 stderr=err_f,
@@ -273,7 +308,7 @@ def run_l1_lifecycle(
                     if proc.poll() is not None:
                         break
                     if has_hypr:
-                        if hypr_window_exists(proc.pid, env):
+                        if hypr_window_exists(proc.pid, env) is True:
                             mapped = True
                             break
                         time.sleep(0.025)
@@ -586,7 +621,7 @@ def main() -> int:
     parser.add_argument("--l2-steps", type=int, default=DEFAULT_L2_STEPS, help="L2 seeded fuzz action count")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Deterministic 64-bit PRNG seed")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="Total timeout budget in seconds")
-    parser.add_argument("--mode", choices=("all", "l1", "l2"), default="all", help="Layers to execute")
+    parser.add_argument("--mode", choices=("all", "l1", "l2", "l3"), default="all", help="Layers to execute")
     ns = parser.parse_args()
 
     binary = Path(ns.bin).resolve()
@@ -639,6 +674,19 @@ def main() -> int:
                 f"(peak={l2['rss_peak_kb']}KiB, delta={l2['rss_delta_kb']:+d}KiB) "
                 f"direct_toggles={l2['direct_toggles']} direct_rotates={l2['direct_rotates']} "
                 f"({l2['elapsed_s']:.2f}s)"
+            )
+
+        if ns.mode in ("all", "l3"):
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from panel_tray_e2e import run_l3_tray_lifecycle
+
+            print("==> L3: Linux Wayland Panel Live-Compositor Tray Lifecycle (unmap/remap/fallback)")
+            l3 = run_l3_tray_lifecycle(
+                binary, mock_port, env, hypr_window_exists, hypr_close_window, deadline
+            )
+            print(
+                f"    L3 PASS: wm_close={l3['closed_via_wm']} hypr_verified={l3['has_hypr']} "
+                f"({l3['elapsed_s']:.2f}s)"
             )
     except Exception as exc:
         sys.stderr.write(f"FAIL: {exc}\n")

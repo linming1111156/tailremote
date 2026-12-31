@@ -43,7 +43,7 @@ May work via standard Wayland protocols, without per-compositor guarantees:
 
 ### Not Supported
 
-- **X11 sessions** (Wayland only).
+- **X11 sessions** (Wayland only; if you need X11, there is an unofficial community fork at [iamcheyan/tailremotex11](https://github.com/iamcheyan/tailremotex11), which is third-party and not maintained or endorsed by TailRemote).
 - Legacy distributions without PipeWire and `xdg-desktop-portal`.
 
 ## Requesting New Distros or Compositors

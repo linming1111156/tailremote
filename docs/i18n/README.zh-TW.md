@@ -54,9 +54,9 @@
 
 | 平台 | 系統需求 | 直接下載 |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.50 MB) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.53 MB) · [可攜版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.32 MB) · [支援矩陣](../../linux/README.md) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.57 MB) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.56 MB) · [可攜版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.36 MB) · [支援矩陣](../../linux/README.md) |
 
 1. **安裝主機端** - macOS 將 **TailRemote.app** 拖入 `/Applications` 並授予**螢幕錄製**與**輔助使用**權限；Windows 執行單檔安裝程式（詳見 [windows/README.md](../../windows/README.md)）；Linux (Wayland) 安裝 `.pkg.tar.zst` 或 `.deb` 套件並啟用 `tailremote-host.service`（完整支援矩陣見 [linux/README.md](../../linux/README.md)）。
 2. **啟用 HTTPS Certificates** - 在 [Tailscale 管理主控台](https://login.tailscale.com/admin/dns) 啟用 HTTPS 憑證；或切換為**區域網路 / VPN** 模式，相容本機區網、Headscale、NetBird、ZeroTier 或自建 WireGuard。
@@ -102,24 +102,44 @@
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中繼 P2P 架構：任意瀏覽器透過 Tailscale WireGuard 或區域網路以 WebRTC DTLS/SRTP 直連 macOS、Windows 或 Linux 主機端，無須雲端中繼伺服器" />
-</picture>
-<br /><br />
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />
-  <img src="../assets/stack-dark.svg" width="900" alt="TailRemote 無框架原生軟體架構：採用 ScreenCaptureKit、DXGI 與 Wayland/PipeWire 擷取畫面，VideoToolbox、NVENC/AMF/QSV 與 VA-API 硬體 HEVC 編碼及自製 TailRTC，不依賴 Electron 或 Qt" />
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/architecture-light.svg" />
+  <img src="../assets/architecture-dark.svg" width="900" alt="TailRemote 架構，從原生主機端到網頁與原生用戶端" />
 </picture>
 </div>
 
 <br />
 
-- **自製純 C WebRTC 引擎（`TailRTC`）** - 以精巧的 C11 協定堆疊（[`tailrtc/`](../../tailrtc/README.md)）取代龐大的 Google `libwebrtc`，支援硬體 HEVC/H.264 視訊（`VideoToolbox`、NVENC、AMF、QuickSync、VA-API）、Opus 音訊（macOS 使用 Apple `AudioToolbox`，Windows 與 Linux 使用內建 `TailOpus`）、壅塞控制與資料通道，將簽章後的 macOS `.dmg` 壓縮至 **`0.50 MB`**。
-- **零框架原生主機端** - 直接針對作業系統 API 撰寫：macOS 採用純 AppKit + `Network.framework`，Windows 採用純 Win32/Direct2D + Winsock2（`0.53 MB` 安裝程式），Linux 採用純 C11 原生 Wayland Hub 介面、PipeWire 音訊、Wayland/Portal 擷取與輸入、剪貼簿、自動喚醒螢幕與防止休眠以及網路喚醒（Wake-on-LAN，詳見 [linux/README.md](../../linux/README.md)）。無 WebView、無 FFmpeg、無第三方執行期 DLL。
-- **專為桌面與觸控打造** - macOS 與 Windows 自動以無邊框獨立應用程式視窗開啟，Linux 提供原生 Wayland Hub 介面；手機與平板端提供流暢本機游標、支援單手按住滑動拖曳的浮動觸控列、隨系統切換的修飾鍵（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、**`Maxxing`** / **`Data Saver`** 串流模式以及三區拖曳檔案傳輸（**下載**、**桌面**、**剪貼簿**）。
-- **虛擬顯示器與遠端解鎖** - 無螢幕 Mac 原生建立 HiDPI Retina 虛擬顯示器，Windows 一鍵安裝開源虛擬顯示器驅動程式（含 SHA-256 驗證），Linux 原生支援虛擬顯示器（Hyprland、Sway、GNOME 與 KDE Plasma 6），並透過極簡僅限本機的 `SMAppService` LaunchDaemon / Windows Service 支援鎖定畫面與 UAC 輸入。
+<details>
+<summary>查看 TailRemote 架構文字版</summary>
+
+| 原生主機端 | 語言、介面、擷取、編解碼、顯示與網路 |
+| --- | --- |
+| macOS | Swift · AppKit · ScreenCaptureKit · VideoToolbox · AudioToolbox · CGVirtualDisplay · `Network.framework` |
+| Windows | C++ · Win32/Direct2D · DXGI/WGC · WMF/NVENC/AMF/QSV · WASAPI · `TailOpus` · 已簽署 VDD · Winsock2 |
+| Linux | C11 · Wayland Hub + SNI 系統匣 · Wayland/PipeWire/Portal · VA-API/NVENC · `TailOpus` · POSIX sockets |
+
+**閉迴路媒體管線**
+
+原始影格 → `TailVision` ↔ 硬體編碼器 (HEVC / H.264 / Main10 HDR) ↔ `TailRTC`
+
+- **`TailVision`** 即時偵測畫面變化，並依每個影格的編碼大小與視覺誤差持續學習，隨可用頻寬與 GPU 負載動態調整畫質。
+- **[`TailRTC`](../../tailrtc/README.md)** 是純 C11 撰寫的 WebRTC 協定堆疊，實作 ICE/STUN、DTLS 1.2、SRTP、TWCC/GCC 壅塞控制、二進位 SCTP DataChannel（`0x01..0x16`）與 Audio RED。
+- **`TailHTTP`** 零外部相依套件，透過 HTTP/1.1 提供內嵌網頁與信令服務。直連模式在 `7444` 單一連接埠上依首個位元組自動區分 TLS 與 HTTP，支援主機端一鍵核准與 6 位存取碼並行驗證、隨機工作階段 Cookie，並可隨時撤銷受信任裝置。
+- **零中繼 P2P** 直接透過 UDP 傳輸影音串流。Tailscale 模式下以 WireGuard 連線，同區域網路可達時自動將媒體切換為區域網路直連；直連模式支援區域網路或 VPN。
+- **內嵌網頁介面** 免安裝且無瀏覽器憑證警告，支援 WebRTC 硬體解碼、120 fps 本機游標、觸控手勢與拖放檔案傳輸。
+- **固定 TLS 憑證的原生用戶端** 涵蓋 iOS/iPadOS、Android、桌面端與 Steam Deck。
+
+</details>
+
+<br />
+
+- **自製純 C11 WebRTC（`TailRTC`）與 `TailVision` 畫質引擎** - 以精巧的純 C11 協定堆疊（[`tailrtc/`](../../tailrtc/README.md)）取代龐大的 Google `libwebrtc`，支援硬體 HEVC/H.264 視訊（`VideoToolbox`、NVENC、AMF、QuickSync、VA-API）、Opus 音訊（macOS 使用 Apple `AudioToolbox`，Windows 與 Linux 使用內建 `TailOpus`）、壅塞控制與資料通道，將簽章後的 macOS `.dmg` 壓縮至 **`0.57 MB`**；位於 GPU 編碼器上層的純 C11 閉迴路畫質引擎 `TailVision` 能在弱網下以更少頻寬保持文字清晰、捲動流暢。 [深入瞭解 TailVision 的運作原理](https://lewiso.com/writing/tailvision-for-human-eyes)
+- **零框架原生主機端** - 直接針對作業系統原生 API 撰寫：macOS 採用純 AppKit + `Network.framework`，Windows 採用純 Win32/Direct2D + Winsock2（`0.56 MB` 安裝程式），Linux 採用純 C11 Wayland Hub + SNI 系統匣、PipeWire 音訊、Wayland/Portal 擷取與輸入、Desktop Portal 剪貼簿、自動喚醒螢幕與防止休眠以及網路喚醒（Wake-on-LAN，詳見 [linux/README.md](../../linux/README.md)）。無 Electron、無 Qt、無 WebView、無 FFmpeg、無第三方執行期 DLL。
+- **直連一鍵核准與 `7444` 單埠 TLS/HTTP** - `TailHTTP` 零外部相依，於 `7444` 單一連接埠同時提供 TLS 與 HTTP，主機端一鍵核准與 6 位存取碼並行運作，搭配隨機工作階段 Cookie 與即時撤銷裝置信任。瀏覽器連線零憑證警告，原生用戶端強制 TLS 憑證固定，Tailnet 連線於同區域網路下自動將媒體升級為區域網路直連。
+- **專為桌面與觸控打造** - macOS 與 Windows 以無邊框獨立應用程式視窗開啟，Linux 提供原生 Wayland Hub 介面，附帶可拖曳頂部列與 120 fps 本機游標；手機與平板端提供浮動觸控列，支援長按右鍵與單手按住滑動拖曳、隨系統切換的修飾鍵（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、**`Maxxing`** / **`Data Saver`** 串流模式以及拖放檔案傳輸（**下載**、**桌面**、**剪貼簿**）。
+- **虛擬顯示器與遠端解鎖** - 無螢幕 Mac 原生建立 HiDPI 虛擬顯示器，Windows 一鍵安裝已簽署虛擬顯示器驅動程式（VDD），Linux 原生支援 Wayland 虛擬顯示器（Hyprland、Sway、GNOME 與 KDE Plasma 6），並附帶可選的僅限本機背景服務，支援遠端解鎖鎖定畫面（Ctrl+Alt+Del）、回應 UAC 提示以及控制工作管理員等系統管理員權限視窗。
+- **針對真實邊緣場景打磨** - P2P 直連雙向剪貼簿與串流拖放檔案傳輸（無雲端中轉）、混合 DPI 與多螢幕異構精確座標映射、完整中日韓 IME 輸入法與跨系統鍵位／修飾鍵支援、舊款或無 GPU 主機自動軟體 H.264 備援，以及高封包遺失 Wi-Fi／行動弱網下的 TWCC 壅塞自適應與自動重連。
 
 <br />
 
@@ -141,7 +161,8 @@ tailremote stop                                            # 停止主機端 (Li
 <br />
 
 ```sh
-# macOS (Swift 5.10+ / Xcode Command Line Tools)
+# macOS (Swift 5.10+ / Xcode Command Line Tools + CMake)
+./tailrtc/scripts/build_mbedtls_min.sh
 ./macos/install.sh
 open ~/Applications/TailRemote.app
 

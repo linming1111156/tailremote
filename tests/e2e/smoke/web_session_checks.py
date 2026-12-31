@@ -4,27 +4,18 @@ import copy
 import re
 import time
 
-from .cdp import CDPClient
-from .web_harness import Diagnostics, open_cdp_target
+from .web_autoplay_checks import run_autoplay_resume_check
+from .web_harness import LOOPBACK_JS, _wait_next, _wait_until, assert_no_browser_errors, cdp_case, max_h264_level
+from .web_refresh_checks import run_refresh_rate_checks
+from .web_webkit_checks import run_webkit_jitter_buffer_check
 
 
 _NO_WEBRTC_TITLE = "This browser cannot show the remote desktop. Try another browser."
 
 
 def _run_missing_webrtc_case(ws_url: str, url: str, offer_requests: list, stub_js: str, label: str) -> None:
-    cdp = CDPClient(ws_url, timeout=15, handshake_timeout=15)
-    target = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
-    session = cdp.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-    diag = Diagnostics()
-    cdp.on_event(diag.handle_event)
-    try:
-        cdp.call("Page.enable", session_id=session)
-        cdp.call("Runtime.enable", session_id=session)
-        cdp.call("Network.enable", session_id=session)
-        cdp.call("Page.addScriptToEvaluateOnNewDocument", {
-            "source": f"window.__origRTCPeerConnection = window.RTCPeerConnection;\n{stub_js}\n",
-        }, session_id=session)
-
+    script = f"window.__origRTCPeerConnection = window.RTCPeerConnection;\n{stub_js}\n"
+    with cdp_case(ws_url, script) as (cdp, _target, session, diag):
         offers_before = len(offer_requests)
         cdp.call("Page.navigate", {"url": url}, session_id=session)
 
@@ -47,16 +38,14 @@ def _run_missing_webrtc_case(ws_url: str, url: str, offer_requests: list, stub_j
                 session,
             )
 
-        deadline = time.monotonic() + 10.0
         state = None
-        while time.monotonic() < deadline:
-            state = snapshot()
-            if state and not state["overlayHidden"] and state["title"] == _NO_WEBRTC_TITLE:
-                break
-            time.sleep(0.05)
 
-        if not state or state["overlayHidden"] or state["title"] != _NO_WEBRTC_TITLE:
-            raise RuntimeError(f"[{label}] Missing WebRTC overlay did not settle: {state!r}")
+        def overlay_ready():
+            nonlocal state
+            state = snapshot()
+            return state and not state["overlayHidden"] and state["title"] == _NO_WEBRTC_TITLE
+
+        _wait_until(overlay_ready, lambda: f"[{label}] Missing WebRTC overlay did not settle: {state!r}", 10)
         if state["reconnectHidden"] or state["copyHidden"]:
             raise RuntimeError(f"[{label}] Expected reconnect and Copy for AI visible: {state!r}")
         if len(offer_requests) != offers_before:
@@ -105,26 +94,9 @@ def _run_missing_webrtc_case(ws_url: str, url: str, offer_requests: list, stub_j
             })()""",
             session,
         )
-        recover_deadline = time.monotonic() + 10.0
-        while time.monotonic() < recover_deadline and len(offer_requests) == offers_before:
-            time.sleep(0.05)
-        if len(offer_requests) == offers_before:
-            raise RuntimeError(f"[{label}] Manual reconnect did not recover after restoring RTCPeerConnection")
-
-        with diag.lock:
-            errors = (
-                [f"console.error: {e}" for e in diag.console_errors]
-                + [f"pageerror: {e}" for e in diag.page_errors]
-                + [f"http: {e}" for e in diag.http_errors]
-            )
-        if errors:
-            raise RuntimeError(f"[{label}] Unexpected browser errors: {errors!r}")
-    finally:
-        try:
-            cdp.call("Target.closeTarget", {"targetId": target})
-        except Exception:
-            pass
-        cdp.close()
+        _wait_next(offer_requests, offers_before,
+                   f"[{label}] Manual reconnect did not recover after restoring RTCPeerConnection", 10)
+        assert_no_browser_errors(diag, label)
 
 
 def run_missing_webrtc_check(ws_url: str, url: str, offer_requests: list) -> None:
@@ -132,9 +104,156 @@ def run_missing_webrtc_check(ws_url: str, url: str, offer_requests: list) -> Non
     _run_missing_webrtc_case(ws_url, url, offer_requests, "window.RTCPeerConnection = {};", "non-callable")
 
 
-def _max_h264_level(sdp: str) -> int:
-    levels = [int(m.group(1), 16) for m in re.finditer(r"profile-level-id=(?:42e0|4d00|4d40|640c|6400)([0-9a-f]{2})\b", sdp, re.I)]
-    return max(levels, default=0)
+def _check_rendered_colors(cdp, session, url):
+    loopback_src = LOOPBACK_JS + """
+      window.__jbtWrites = [];
+      window.__pdhWrites = [];
+      const wrapProp = (prop, log) => {
+        const desc = Object.getOwnPropertyDescriptor(RTCRtpReceiver.prototype, prop);
+        if (!desc?.set) return;
+        Object.defineProperty(RTCRtpReceiver.prototype, prop, {
+          configurable: true,
+          get() { return desc.get.call(this); },
+          set(v) { desc.set.call(this, v); if (this.track?.kind === 'video') log.push(v); },
+        });
+      };
+      wrapProp('jitterBufferTarget', window.__jbtWrites);
+      wrapProp('playoutDelayHint', window.__pdhWrites);
+      const fetchApi = window.fetch;
+      window.fetch = async (path, options) => {
+        if (path !== '/api/offer') return fetchApi(path, options);
+        return window.__answerLoopback(options, 'color-bars', {bars: true});
+      };
+    """
+    script = cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": loopback_src}, session_id=session)
+    try:
+        cdp.call("Page.navigate", {"url": url + "display/ds-h264"}, session_id=session)
+        def colors_ready():
+            pixels = cdp.evaluate("""(() => {
+              const video = document.getElementById('screen');
+              if (!video || video.readyState < 2) return null;
+              const canvas = document.createElement('canvas');
+              canvas.width = 640;
+              canvas.height = 360;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(video, 0, 0, 640, 360);
+              return Array.from({length: 5}, (_, i) =>
+                Array.from(ctx.getImageData(64 + i * 128, 180, 1, 1).data.slice(0, 3)));
+            })()""", session)
+            if pixels:
+                black, white, *primaries = pixels
+                if (max(black) > 12 or min(white) < 244 or
+                        any(rgb[i] < 240 or max(rgb[:i] + rgb[i+1:]) > 15 for i, rgb in enumerate(primaries))):
+                    raise RuntimeError(f"WebRTC black, white, red, green, blue outside RGB limits: {pixels}")
+                print(f"WebRTC rendered color bars: {pixels}")
+                return True
+            return False
+
+        _wait_until(colors_ready, "No decoded WebRTC color bars on the viewer video", 10)
+
+        def jitter_applied():
+            writes = cdp.evaluate(
+                "({hasJbt: 'jitterBufferTarget' in RTCRtpReceiver.prototype, "
+                "hasPdh: 'playoutDelayHint' in RTCRtpReceiver.prototype, "
+                "jbt: window.__jbtWrites, pdh: window.__pdhWrites})",
+                session,
+            )
+            return writes and (writes["jbt"] if writes["hasJbt"] else (writes["hasPdh"] and writes["pdh"]))
+
+        _wait_until(jitter_applied, "Chromium viewer did not apply video jitter buffer target", 3)
+    finally:
+        try:
+            cdp.evaluate("window.__stopLoopbackVideo?.()", session)
+        except Exception:
+            pass
+        cdp.call("Page.removeScriptToEvaluateOnNewDocument", script, session_id=session)
+
+
+def _check_hdr_offers(cdp, session, url, status, offers):
+    display = {**status["displays"][0], "id": "hdr-test", "hdr": True}
+    status.update(platform="macos", screenRecording=True, codecs=["H264", "H265"], displays=[display])
+
+    def emulate(high):
+        cdp.call("Emulation.setEmulatedMedia", {"features": [
+            {"name": "dynamic-range", "value": "high" if high else "standard"},
+            {"name": "color-gamut", "value": "p3" if high else "srgb"},
+        ]}, session_id=session)
+
+    emulate(True)
+    if not cdp.evaluate("matchMedia('(dynamic-range: high)').matches", session):
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+          const queryMedia = window.matchMedia.bind(window);
+          window.matchMedia = q => queryMedia(q === '(dynamic-range: high)' ? '(color-gamut: p3)' : q);
+        """}, session_id=session)
+    cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+      localStorage.setItem('tailremote.display.hdr-test', JSON.stringify({hdr: false}));
+      const capabilities = RTCRtpReceiver.getCapabilities.bind(RTCRtpReceiver);
+      const isMain10 = c => c.mimeType === 'video/H265' && c.sdpFmtpLine?.includes('profile-id=2');
+      const bare = location.search === '?bare';
+      if (bare || !capabilities('video').codecs.some(isMain10)) {
+        if (bare) navigator.mediaCapabilities.decodingInfo = async () =>
+          ({supported: true, smooth: true, powerEfficient: true});
+        RTCRtpReceiver.getCapabilities = kind => {
+          const caps = capabilities(kind);
+          if (kind === 'video') {
+            caps.codecs = caps.codecs.filter(c => c.mimeType !== 'video/H265');
+            caps.codecs.push({mimeType:'video/H265', clockRate:90000, sdpFmtpLine: bare ? '' : 'profile-id=2'});
+          }
+          return caps;
+        };
+        RTCRtpTransceiver.prototype.setCodecPreferences = () => {};
+        RTCPeerConnection.prototype.createOffer = async () => ({
+          type: 'offer',
+          sdp: ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 35 96',
+                'a=rtpmap:35 H265/90000', ...(bare ? [] : ['a=fmtp:35 profile-id=2']),
+                'a=rtpmap:96 H264/90000', ''].join('\\r\\n'),
+        });
+        RTCPeerConnection.prototype.setLocalDescription = async function(desc) {
+          Object.defineProperty(this, 'localDescription', {value: desc});
+        };
+      }
+    """}, session_id=session)
+
+    count = len(offers)
+
+    def expect_offer(hdr, saver=False):
+        nonlocal count
+        count += 1
+        _wait_until(lambda: len(offers) >= count, lambda: f"Expected {count} offers, received {len(offers)} for HDR={hdr}, saver={saver}", 5)
+        if len(offers) != count:
+            raise RuntimeError(f"Expected {count} offers, received {len(offers)} for HDR={hdr}, saver={saver}")
+        req = offers[-1]
+        if (req.get("displayID") != display["id"] or req.get("hdr", False) != hdr
+                or (hdr and req.get("preferredCodec") != "H265")
+                or req.get("maxBitrateMbps") != (3 if saver else None)):
+            fields = {k: v for k, v in req.items() if k != "sdp"}
+            raise RuntimeError(f"Unexpected HDR offer: {fields}")
+
+    cdp.call("Page.navigate", {"url": url + "display/hdr-test?bare"}, session_id=session)
+    expect_offer(False)
+    if re.search(r"^a=fmtp:35 .*profile-id=2\b", offers[-1]["sdp"], re.M):
+        raise RuntimeError("Bare HEVC offer acquired Main10")
+    cdp.call("Page.navigate", {"url": url + "display/hdr-test"}, session_id=session)
+    expect_offer(True)
+    cdp.evaluate("document.getElementById('qualityButton').click()", session)
+    if cdp.evaluate("!!document.querySelector('#panel [aria-label=HDR]')", session):
+        raise RuntimeError("Manual HDR control present")
+    cdp.evaluate("document.querySelectorAll('#panel .segmented button')[1].click()", session)
+    expect_offer(False, saver=True)
+    for high in (False, True):
+        emulate(high)
+        cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))", session)
+        if len(offers) != count:
+            raise RuntimeError("Data Saver renegotiated on a viewer range change")
+    cdp.evaluate("document.querySelector('#panel .segmented button').click()", session)
+    expect_offer(True)
+    emulate(False)
+    expect_offer(False)
+    emulate(True)
+    expect_offer(True)
+    display["hdr"] = False
+    cdp.evaluate("document.getElementById('displayButton').click()", session)
+    expect_offer(False)
 
 
 def run_data_saver_offer_check(
@@ -162,75 +281,56 @@ def run_data_saver_offer_check(
             "isVirtual": False,
         }],
     })
-    cdp = CDPClient(ws_url, timeout=15, handshake_timeout=15)
-    target, session = open_cdp_target(cdp)
-    diag = Diagnostics()
-    cdp.on_event(diag.handle_event)
-
-    def wait_next(items: list, before: int, msg: str):
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline and len(items) <= before:
-            time.sleep(0.05)
-        if len(items) <= before:
-            raise RuntimeError(msg)
-        return items[-1]
 
     def assert_offer(offer: dict, label: str) -> None:
-        lvl = _max_h264_level(offer.get("sdp", ""))
+        lvl = max_h264_level(offer.get("sdp", ""))
         if offer.get("displayID") != "ds-h264" or offer.get("fps") != 30 or offer.get("maxBitrateMbps") != 3 or lvl < 0x2A:
             raise RuntimeError(f"{label} Data Saver offer mismatch: display={offer.get('displayID')}, fps={offer.get('fps')}, bitrate={offer.get('maxBitrateMbps')}, h264Level=0x{lvl:02x}")
 
     try:
-        cdp.call("Page.addScriptToEvaluateOnNewDocument", {
-            "source": """
-              localStorage.setItem('tailremote.lastDisplay', 'ds-h264');
-              localStorage.setItem('tailremote.display.ds-h264', JSON.stringify({ dataSaver: true }));
-              RTCPeerConnection.prototype.setRemoteDescription = async () => {};
-            """,
-        }, session_id=session)
+        with cdp_case(ws_url) as (cdp, _target, session, diag):
+            _check_rendered_colors(cdp, session, url)
+            run_webkit_jitter_buffer_check(url)
+            cdp.call("Page.addScriptToEvaluateOnNewDocument", {
+                "source": """
+                  localStorage.setItem('tailremote.lastDisplay', 'ds-h264');
+                  localStorage.setItem('tailremote.display.ds-h264', JSON.stringify({ dataSaver: true }));
+                  RTCPeerConnection.prototype.setRemoteDescription = async () => {};
+                """,
+            }, session_id=session)
 
-        offers_before = len(offer_requests)
-        streams_before = len(stream_requests)
-        cdp.call("Page.navigate", {"url": url}, session_id=session)
-        assert_offer(wait_next(offer_requests, offers_before, "Data Saver initial /api/offer not received"), "Initial")
+            offers_before = len(offer_requests)
+            streams_before = len(stream_requests)
+            cdp.call("Page.navigate", {"url": url}, session_id=session)
+            assert_offer(_wait_next(offer_requests, offers_before, "Data Saver initial /api/offer not received", 10), "Initial")
 
-        time.sleep(0.6)
-        offers_before_reconnect = len(offer_requests)
-        cdp.evaluate("document.getElementById('reconnect').click()", session)
-        assert_offer(wait_next(offer_requests, offers_before_reconnect, "Post-detection Data Saver reconnect /api/offer not received"), "Post-detection")
+            time.sleep(0.6)
+            offers_before_reconnect = len(offer_requests)
+            cdp.evaluate("document.getElementById('reconnect').click()", session)
+            assert_offer(_wait_next(offer_requests, offers_before_reconnect, "Post-detection Data Saver reconnect /api/offer not received", 10), "Post-detection")
 
-        offers_before_toggle = len(offer_requests)
-        cdp.evaluate(
-            """(() => {
-              document.getElementById('qualityButton').click();
-              const btn = document.querySelector('#panel .segmented button');
-              if (!btn) throw new Error('stream mode button missing');
-              btn.click();
-            })()""",
-            session,
-        )
-        path, body = wait_next(stream_requests, streams_before, "Switching Data Saver -> Auto did not call /api/sessions/<id>/stream")
-        if body.get("fps") != 60 or body.get("maxBitrateMbps") is not None:
-            raise RuntimeError(f"Unexpected live stream update on {path}: {body!r}")
-        if len(offer_requests) != offers_before_toggle:
-            raise RuntimeError("Switching Data Saver -> Auto unexpectedly sent a new /api/offer")
-
-        with diag.lock:
-            errors = (
-                [f"console.error: {e}" for e in diag.console_errors]
-                + [f"pageerror: {e}" for e in diag.page_errors]
-                + [f"http: {e}" for e in diag.http_errors]
+            offers_before_toggle = len(offer_requests)
+            cdp.evaluate(
+                """(() => {
+                  document.getElementById('qualityButton').click();
+                  const btn = document.querySelector('#panel .segmented button');
+                  if (!btn) throw new Error('stream mode button missing');
+                  btn.click();
+                })()""",
+                session,
             )
-        if errors:
-            raise RuntimeError(f"Data Saver offer check browser errors: {errors!r}")
+            path, body = _wait_next(stream_requests, streams_before, "Switching Data Saver -> Auto did not call /api/sessions/<id>/stream", 10)
+            if body.get("fps") != 60 or body.get("maxBitrateMbps") is not None:
+                raise RuntimeError(f"Unexpected live stream update on {path}: {body!r}")
+            if len(offer_requests) != offers_before_toggle:
+                raise RuntimeError("Switching Data Saver -> Auto unexpectedly sent a new /api/offer")
+
+            _check_hdr_offers(cdp, session, url, status_state, offer_requests)
+
+            assert_no_browser_errors(diag, "Data Saver")
     finally:
         status_state.clear()
         status_state.update(saved_status)
-        try:
-            cdp.call("Target.closeTarget", {"targetId": target})
-        except Exception:
-            pass
-        cdp.close()
 
 
 def run_unavailable_storage_check(
@@ -295,19 +395,10 @@ def run_unavailable_storage_check(
                 "displays": copy.deepcopy(two_displays),
                 "update": {"current": "2.4.0", "state": "idle"},
             })
-            cdp = CDPClient(ws_url, timeout=15, handshake_timeout=15)
-            target, session = open_cdp_target(cdp)
-            diag = Diagnostics()
-            cdp.on_event(diag.handle_event)
-            try:
-                cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": inject_src}, session_id=session)
+            with cdp_case(ws_url, inject_src) as (cdp, _target, session, diag):
                 offers_before = len(offer_requests)
                 cdp.call("Page.navigate", {"url": url}, session_id=session)
-                deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline and len(offer_requests) <= offers_before:
-                    time.sleep(0.05)
-                if len(offer_requests) <= offers_before:
-                    raise RuntimeError(f"{mode_name}: unavailable-storage startup did not reach /api/offer")
+                _wait_next(offer_requests, offers_before, f"{mode_name}: unavailable-storage startup did not reach /api/offer", 10)
 
                 initial_path = cdp.evaluate("location.pathname", session)
                 if initial_path != "/display/disp-1":
@@ -338,18 +429,15 @@ def run_unavailable_storage_check(
                     })()""",
                     session,
                 )
-                deadline = time.monotonic() + 10.0
-                while time.monotonic() < deadline and len(offer_requests) <= offers_before_switch:
-                    time.sleep(0.05)
+                _wait_next(offer_requests, offers_before_switch, f"{mode_name}: display switch did not reach /api/offer", 10)
                 switched_path = cdp.evaluate("location.pathname", session)
                 if switched_path != "/display/disp-2":
                     raise RuntimeError(f"{mode_name}: display switch failed: {switched_path!r}")
 
                 status_state["update"] = {"current": "2.4.0", "available": "2.5.0", "state": "installing"}
                 cdp.evaluate("document.getElementById('reconnect').click()", session)
-                installing_ok = False
-                deadline = time.monotonic() + 5.0
-                while time.monotonic() < deadline:
+
+                def installing_ok():
                     snap = cdp.evaluate(
                         """(() => {
                           const conn = document.getElementById('connection');
@@ -362,17 +450,13 @@ def run_unavailable_storage_check(
                         })()""",
                         session,
                     )
-                    if snap and snap["visible"] and snap["subVisible"] and "2.5.0" in snap["text"]:
-                        installing_ok = True
-                        break
-                    time.sleep(0.05)
-                if not installing_ok:
-                    raise RuntimeError(f"{mode_name}: host update installing overlay did not appear")
+                    return snap and snap["visible"] and snap["subVisible"] and "2.5.0" in snap["text"]
+
+                _wait_until(installing_ok, f"{mode_name}: host update installing overlay did not appear", 5)
 
                 status_state["update"] = {"current": "2.4.0", "state": "error", "error": "simulated"}
-                error_toast_ok = False
-                deadline = time.monotonic() + 6.0
-                while time.monotonic() < deadline:
+
+                def error_toast_ok():
                     toast_snap = cdp.evaluate(
                         """(() => {
                           const toast = document.getElementById('transferToast');
@@ -381,27 +465,11 @@ def run_unavailable_storage_check(
                         })()""",
                         session,
                     )
-                    if toast_snap and toast_snap["visible"] and "simulated" in toast_snap["text"]:
-                        error_toast_ok = True
-                        break
-                    time.sleep(0.05)
-                if not error_toast_ok:
-                    raise RuntimeError(f"{mode_name}: host update error toast did not appear")
+                    return toast_snap and toast_snap["visible"] and "simulated" in toast_snap["text"]
 
-                with diag.lock:
-                    errors = (
-                        [f"console.error: {e}" for e in diag.console_errors]
-                        + [f"pageerror: {e}" for e in diag.page_errors]
-                        + [f"http: {e}" for e in diag.http_errors]
-                    )
-                if errors:
-                    raise RuntimeError(f"{mode_name}: unavailable-storage browser errors: {errors!r}")
-            finally:
-                try:
-                    cdp.call("Target.closeTarget", {"targetId": target})
-                except Exception:
-                    pass
-                cdp.close()
+                _wait_until(error_toast_ok, f"{mode_name}: host update error toast did not appear", 6)
+
+                assert_no_browser_errors(diag, f"{mode_name}: unavailable-storage")
     finally:
         status_state.clear()
         status_state.update(saved_status)

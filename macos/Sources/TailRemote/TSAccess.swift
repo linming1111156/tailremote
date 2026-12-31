@@ -196,9 +196,129 @@ struct TSAccess: Sendable {
         "/usr/local/bin/tailscale"
     ]
 
+    private struct FileFingerprint: Equatable, Sendable {
+        let dev: dev_t
+        let ino: UInt64
+        let size: off_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let ctimeSec: Int
+        let ctimeNsec: Int
+        let uid: uid_t
+        let gid: gid_t
+        let mode: mode_t
+
+        init(_ st: stat) {
+            self.dev = st.st_dev
+            self.ino = st.st_ino
+            self.size = st.st_size
+            self.mtimeSec = st.st_mtimespec.tv_sec
+            self.mtimeNsec = st.st_mtimespec.tv_nsec
+            self.ctimeSec = st.st_ctimespec.tv_sec
+            self.ctimeNsec = st.st_ctimespec.tv_nsec
+            self.uid = st.st_uid
+            self.gid = st.st_gid
+            self.mode = st.st_mode
+        }
+    }
+
+    private struct TrustedSignatureEntry: Equatable, Sendable {
+        let path: String
+        let resolvedPath: String
+        let executable: FileFingerprint
+        let infoPlist: FileFingerprint
+        let codeResources: FileFingerprint
+    }
+
+    private struct TrustedSignatureCacheState: Sendable {
+        var entry: TrustedSignatureEntry?
+        var generation: UInt64 = 0
+    }
+
     private static let executableCache = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private static let trustedSignatureCache = OSAllocatedUnfairLock<TrustedSignatureCacheState>(
+        initialState: TrustedSignatureCacheState()
+    )
     private static let tailscaleTeamID = "W5364U7YZB"
     private static let adminGroupID: gid_t = 80
+
+    private static func trustedRegularFileFingerprint(at path: String, uid: uid_t) -> FileFingerprint? {
+        guard hasTrustedParentDirectories(for: path, uid: uid) else { return nil }
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == 0 || st.st_uid == uid,
+              (st.st_mode & 0o022) == 0 else {
+            return nil
+        }
+        return FileFingerprint(st)
+    }
+
+    private static func isRealTrustedDirectory(at path: String, uid: uid_t) -> Bool {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR,
+              st.st_uid == 0 || st.st_uid == uid,
+              (st.st_mode & 0o002) == 0 else {
+            return false
+        }
+        if (st.st_mode & 0o020) != 0 && st.st_gid != 0 && st.st_gid != adminGroupID {
+            return false
+        }
+        return true
+    }
+
+    private static func appBundleContentsDirectory(for resolvedExecutable: String) -> String? {
+        let macOSDir = URL(fileURLWithPath: resolvedExecutable).deletingLastPathComponent()
+        guard macOSDir.lastPathComponent == "MacOS" else { return nil }
+        let contentsDir = macOSDir.deletingLastPathComponent()
+        guard contentsDir.lastPathComponent == "Contents" else { return nil }
+        let bundleDir = contentsDir.deletingLastPathComponent()
+        guard bundleDir.pathExtension == "app" else { return nil }
+        return contentsDir.path
+    }
+
+    private static func signatureEntry(for path: String, resolved: String, stat st: stat, uid: uid_t) -> TrustedSignatureEntry? {
+        guard let contentsDir = appBundleContentsDirectory(for: resolved) else { return nil }
+        let codeSignatureDir = "\(contentsDir)/_CodeSignature"
+        guard isRealTrustedDirectory(at: codeSignatureDir, uid: uid),
+              let infoPlist = trustedRegularFileFingerprint(at: "\(contentsDir)/Info.plist", uid: uid),
+              let codeResources = trustedRegularFileFingerprint(at: "\(codeSignatureDir)/CodeResources", uid: uid) else {
+            return nil
+        }
+        return TrustedSignatureEntry(
+            path: path,
+            resolvedPath: resolved,
+            executable: FileFingerprint(st),
+            infoPlist: infoPlist,
+            codeResources: codeResources
+        )
+    }
+
+    private static func trustedExecutableSnapshot(at path: String, uid: uid_t) -> (resolved: String, st: stat)? {
+        guard path.hasPrefix("/"),
+              hasTrustedParentDirectories(for: path, uid: uid),
+              let resolved = canonicalPath(path) else {
+            return nil
+        }
+        var st = stat()
+        guard Darwin.lstat(resolved, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == 0 || st.st_uid == uid,
+              (st.st_mode & 0o111) != 0,
+              (st.st_mode & 0o022) == 0 else {
+            return nil
+        }
+        if resolved != path {
+            guard hasTrustedParentDirectories(for: resolved, uid: uid) else { return nil }
+        }
+        return (resolved, st)
+    }
+
+    private static func requiresTailscaleAppSignature(for path: String) -> Bool {
+        path.hasPrefix("/Applications/Tailscale.app/") ||
+            path.hasPrefix("/Applications/Tailscale.localized/Tailscale.app/")
+    }
 
     private static func canonicalPath(_ path: String) -> String? {
         guard let cstr = Darwin.realpath(path, nil) else { return nil }
@@ -210,16 +330,7 @@ struct TSAccess: Sendable {
         let rawDir = URL(fileURLWithPath: path).deletingLastPathComponent().path
         guard var dir = canonicalPath(rawDir) else { return false }
         while !dir.isEmpty {
-            var st = stat()
-            guard Darwin.lstat(dir, &st) == 0,
-                  (st.st_mode & S_IFMT) == S_IFDIR,
-                  st.st_uid == 0 || st.st_uid == uid,
-                  (st.st_mode & 0o002) == 0 else {
-                return false
-            }
-            if (st.st_mode & 0o020) != 0 && st.st_gid != 0 && st.st_gid != adminGroupID {
-                return false
-            }
+            guard isRealTrustedDirectory(at: dir, uid: uid) else { return false }
             if dir == "/" { break }
             let parent = URL(fileURLWithPath: dir).deletingLastPathComponent().path
             if parent == dir { break }
@@ -237,7 +348,7 @@ struct TSAccess: Sendable {
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
               let req = requirement,
-              SecStaticCodeCheckValidity(code, [], req) == errSecSuccess else {
+              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), req) == errSecSuccess else {
             return false
         }
         var infoRef: CFDictionary?
@@ -249,27 +360,45 @@ struct TSAccess: Sendable {
         return teamID == tailscaleTeamID
     }
 
-    static func isTrustedExecutable(at path: String) -> Bool {
-        guard path.hasPrefix("/") else { return false }
+    static func isTrustedExecutable(
+        at path: String,
+        requiresAppSignature: (String) -> Bool = requiresTailscaleAppSignature(for:),
+        signatureValidator: (String) -> Bool = hasValidTailscaleAppSignature(at:)
+    ) -> Bool {
         let uid = geteuid()
-        guard hasTrustedParentDirectories(for: path, uid: uid),
-              let resolved = canonicalPath(path) else {
+        guard let snapshot = trustedExecutableSnapshot(at: path, uid: uid) else {
             return false
         }
-        var st = stat()
-        guard Darwin.lstat(resolved, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == 0 || st.st_uid == uid,
-              (st.st_mode & 0o111) != 0,
-              (st.st_mode & 0o022) == 0 else {
-            return false
+        guard requiresAppSignature(path) else { return true }
+
+        let entry = signatureEntry(for: path, resolved: snapshot.resolved, stat: snapshot.st, uid: uid)
+        var startGeneration: UInt64?
+        if let entry {
+            let hitOrGen: UInt64? = trustedSignatureCache.withLock { state in
+                state.entry == entry ? nil : state.generation
+            }
+            guard let gen = hitOrGen else { return true }
+            startGeneration = gen
         }
-        guard hasTrustedParentDirectories(for: resolved, uid: uid) else { return false }
-        if path.hasPrefix("/Applications/Tailscale.app/") ||
-           path.hasPrefix("/Applications/Tailscale.localized/Tailscale.app/") {
-            return hasValidTailscaleAppSignature(at: resolved)
+
+        let valid = signatureValidator(snapshot.resolved)
+        if valid, let entry, let startGeneration {
+            if let current = trustedExecutableSnapshot(at: path, uid: uid),
+               current.resolved == snapshot.resolved,
+               signatureEntry(for: path, resolved: current.resolved, stat: current.st, uid: uid) == entry {
+                trustedSignatureCache.withLock { state in
+                    if state.generation == startGeneration {
+                        state.entry = entry
+                    }
+                }
+            }
+        } else if !valid {
+            trustedSignatureCache.withLock { state in
+                state.entry = nil
+                state.generation &+= 1
+            }
         }
-        return true
+        return valid
     }
 
     static func isInstalled(candidates: [String] = defaultCandidatePaths) -> Bool {
@@ -300,10 +429,12 @@ struct TSAccess: Sendable {
 
     static func cachedExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
         if let cached = executableCache.withLock({ $0 }),
-           candidates.contains(cached),
-           FileManager.default.isExecutableFile(atPath: cached),
-           isTrustedExecutable(at: cached) {
-            return cached
+           candidates.contains(cached) {
+            if FileManager.default.isExecutableFile(atPath: cached),
+               isTrustedExecutable(at: cached) {
+                return cached
+            }
+            invalidateCachedExecutable(cached)
         }
         let resolved = try resolveExecutable(candidates: candidates)
         executableCache.withLock { $0 = resolved }
@@ -314,6 +445,12 @@ struct TSAccess: Sendable {
         executableCache.withLock { cached in
             if path == nil || cached == path {
                 cached = nil
+            }
+        }
+        trustedSignatureCache.withLock { state in
+            state.generation &+= 1
+            if path == nil || state.entry?.path == path || state.entry?.resolvedPath == path {
+                state.entry = nil
             }
         }
     }
@@ -603,151 +740,4 @@ private final class LockedData: @unchecked Sendable {
     private var data = Data()
     func set(_ value: Data) { lock.withLock { data = value } }
     func get() -> Data { lock.withLock { data } }
-}
-
-/// Manages bounded Tailscale reconnection retries after disconnects, wake, or network changes.
-@MainActor
-final class TailnetRecoveryController {
-    nonisolated static let defaultWakeDelay: Duration = .seconds(2)
-    nonisolated static let defaultNetworkDebounceDelay: Duration = .seconds(1)
-    nonisolated static let defaultFastRetryInterval: Duration = .seconds(5)
-    nonisolated static let defaultFastRetryCount = 6
-    nonisolated static let defaultSlowRetryInterval: Duration = .seconds(30)
-
-    private let wakeDelay: Duration
-    private let networkDebounceDelay: Duration
-    private let fastRetryInterval: Duration
-    private let fastRetryCount: Int
-    private let slowRetryInterval: Duration
-    private let sync: @MainActor () async -> Bool
-    private let sleep: @MainActor (Duration) async throws -> Void
-
-    private var recoveryTask: Task<Void, Never>?
-    private var activeSyncTask: Task<Bool, Never>?
-    private var activeSyncGeneration: UInt64 = 0
-    private var generation: UInt64 = 0
-    private var stopped = false
-
-    init(
-        wakeDelay: Duration = defaultWakeDelay,
-        networkDebounceDelay: Duration = defaultNetworkDebounceDelay,
-        fastRetryInterval: Duration = defaultFastRetryInterval,
-        fastRetryCount: Int = defaultFastRetryCount,
-        slowRetryInterval: Duration = defaultSlowRetryInterval,
-        sync: @escaping @MainActor () async -> Bool,
-        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
-    ) {
-        self.wakeDelay = wakeDelay
-        self.networkDebounceDelay = networkDebounceDelay
-        self.fastRetryInterval = fastRetryInterval
-        self.fastRetryCount = max(0, fastRetryCount)
-        self.slowRetryInterval = slowRetryInterval
-        self.sync = sync
-        self.sleep = sleep
-    }
-
-    var isRecovering: Bool { recoveryTask != nil }
-    var currentGeneration: UInt64 { generation }
-
-    @discardableResult
-    func performSync(requireFreshGeneration: Bool = false) async -> Bool {
-        while let existing = activeSyncTask {
-            let existingGen = activeSyncGeneration
-            let result = await existing.value
-            if !requireFreshGeneration || existingGen == generation {
-                return result
-            }
-            if Task.isCancelled || stopped {
-                return false
-            }
-        }
-        guard !stopped, !Task.isCancelled else { return false }
-
-        let syncGen = generation
-        let task = Task { @MainActor [weak self] () -> Bool in
-            guard let self else { return false }
-            defer {
-                if self.activeSyncTask != nil && self.activeSyncGeneration == syncGen {
-                    self.activeSyncTask = nil
-                }
-            }
-            let connected = await self.sync()
-            guard !Task.isCancelled, !self.stopped else { return connected }
-            self.updateConnectionState(connected: connected, generation: syncGen)
-            return connected
-        }
-        activeSyncGeneration = syncGen
-        activeSyncTask = task
-        return await task.value
-    }
-
-    func updateConnectionState(connected: Bool, generation expectedGeneration: UInt64? = nil) {
-        guard !stopped else { return }
-        if connected {
-            if expectedGeneration == nil || expectedGeneration == generation {
-                cancelRecovery()
-            }
-        } else if recoveryTask == nil {
-            startLoop(initialDelay: nil, syncImmediately: false)
-        }
-    }
-
-    func handleWake() {
-        guard !stopped else { return }
-        startLoop(initialDelay: wakeDelay, syncImmediately: true)
-    }
-
-    func handleNetworkSatisfied(isConnected: Bool) {
-        guard !stopped, !isConnected else { return }
-        startLoop(initialDelay: networkDebounceDelay, syncImmediately: true)
-    }
-
-    func stop() {
-        stopped = true
-        activeSyncTask?.cancel()
-        activeSyncTask = nil
-        cancelRecovery()
-    }
-
-    private func cancelRecovery() {
-        generation &+= 1
-        recoveryTask?.cancel()
-        recoveryTask = nil
-    }
-
-    private func startLoop(initialDelay: Duration?, syncImmediately: Bool) {
-        generation &+= 1
-        let currentGen = generation
-        recoveryTask?.cancel()
-        recoveryTask = Task { @MainActor [weak self] in
-            defer {
-                if let self, self.generation == currentGen {
-                    self.recoveryTask = nil
-                }
-            }
-            guard let self else { return }
-            if let initialDelay {
-                do { try await self.sleep(initialDelay) }
-                catch { return }
-            }
-            guard !Task.isCancelled, !self.stopped else { return }
-
-            if syncImmediately {
-                if await self.performSync(requireFreshGeneration: true) { return }
-                guard !Task.isCancelled, !self.stopped else { return }
-            }
-
-            var fastAttempts = 0
-            while !Task.isCancelled && !self.stopped {
-                let delay = fastAttempts < self.fastRetryCount ? self.fastRetryInterval : self.slowRetryInterval
-                if fastAttempts < self.fastRetryCount {
-                    fastAttempts += 1
-                }
-                do { try await self.sleep(delay) }
-                catch { return }
-                guard !Task.isCancelled, !self.stopped else { return }
-                if await self.performSync(requireFreshGeneration: true) { return }
-            }
-        }
-    }
 }

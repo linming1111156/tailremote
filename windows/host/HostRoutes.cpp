@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "input/Stylus.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
 #include "SettingsStore.h"
@@ -198,7 +199,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& restorePending = state.restorePending;
     auto& idleSince = state.idleSince;
-    auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
+    auto ownerOf = [isDirect](const Req& r) { return isDirect ? r.authorizationId : peerIP(r); };
     auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
         for (const auto& iface : lans) {
             auto row = arr.pushObj();
@@ -211,15 +212,18 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     srv.Get("/api/device", [&, ownerOf, isDirect, writeLanList](const Req& r, Res& res){
         const std::string caller = ownerOf(r);
         bool viewing = false;
-        if (!caller.empty()) {
+        std::string devId;
+        {
             std::lock_guard lock(mutex);
+            devId = directCfg.deviceId;
             for (const auto& [sid, active] : sessions) {
-                if (active.owner == caller) { viewing = true; break; }
+                if (!caller.empty() && active.owner == caller) { viewing = true; break; }
             }
         }
         auto doc = MutJsonDoc::object();
-        doc.root().set("service", "tailremote")
-                  .set("name", deviceName())
+        doc.root().set("service", "tailremote");
+        if (!devId.empty()) doc.root().set("deviceId", devId);
+        doc.root().set("name", deviceName())
                   .set("deviceType", deviceType())
                   .set("viewing", viewing);
         if (!isDirect) {
@@ -265,6 +269,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             netError = net.error;
             sessionRows.reserve(sessions.size());
             for (const auto& [sid, active] : sessions) {
+                if (isDirect && active.owner != r.authorizationId) continue;
                 SessionRow row;
                 row.id = sid;
                 row.direct = active.direct;
@@ -294,12 +299,17 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
 
+        if (!directCfgSnap.deviceId.empty()) {
+            payload.set("deviceId", directCfgSnap.deviceId);
+        }
         payload.set("name", deviceName())
                .set("platform", "windows")
                .set("deviceType", deviceType())
                .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)
                .set("screenRecording", !outputs.empty())
-               .set("accessibility", true);
+               .set("accessibility", true)
+               .set("stylus", stylusSupported());
+        if (tailVisionEnabled()) payload.set("supportsQualityMode", true);
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");
@@ -340,6 +350,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 .set("peerMessagesReceived", d.peerMessagesReceived)
                 .set("rtcpReportsReceived", d.rtcpReportsReceived)
                 .set("transportFramesSent", d.transportFramesSent);
+            if (tailVisionEnabled()) item.set("dataSaver", d.dataSaver);
             if (!d.encoder.empty()) item.set("encoder", d.encoder);
             if (!d.capture.empty()) item.set("capture", d.capture);
             if (!d.colorConvert.empty()) item.set("colorConvert", d.colorConvert);
@@ -412,7 +423,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         return doc;
     };
     srv.Get("/api/status", [&, buildStatusDoc](const Req& r, Res& res){
-        if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
         auto doc = buildStatusDoc(r);
         reply(res, doc);
     });
@@ -754,7 +764,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
                     if (it->second.session->currentDisplayId() == removedId) {
                         ended.push_back(std::move(it->second.session));
-                        it = sessions.erase(it);
+                        it = state.endSession(it);
                     } else {
                         ++it;
                     }
@@ -775,15 +785,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_header("Cache-Control", "public, max-age=86400");
     });
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
-        bool allowInline = !isDirect;
-        if (isDirect) {
-            std::string tok;
-            { std::lock_guard lock(mutex); tok = directCfg.token; }
-            auto sc = res.headers.find("Set-Cookie");
-            bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
-            allowInline = bootstrapped || isDirectCookieValid(r, tok);
-        }
+        const bool allowInline = !isDirect || !r.authorizationId.empty();
         if (allowInline && r.method == "GET") {
+            if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
             std::string html = readSmallFile(fs::join(web, L"index.html"));
             auto pos = html.find("<script");
             if (!html.empty() && pos != std::string::npos) {

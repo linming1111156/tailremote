@@ -481,7 +481,10 @@ bool tr_panel_focus_key(tr_wl_panel_t *p, uint32_t key) {
     double max_sc = tr_panel_max_content_scroll(&p->layout);
     if (p->scroll_y < 0.0) p->scroll_y = 0.0;
     if (p->scroll_y > max_sc) p->scroll_y = max_sc;
-    p->hovered = tr_panel_hit_test(&p->layout, &p->state, p->scroll_y, p->ptr_x, p->ptr_y);
+    p->hovered = p->ptr_inside
+        ? tr_panel_hit_test(&p->layout, &p->state, p->scroll_y, p->ptr_x, p->ptr_y)
+        : (tr_hit_t){ TR_HIT_NONE, -1 };
+    tr_panel_refresh_cursor(p);
     p->dirty = true;
     return true;
 }

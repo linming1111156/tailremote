@@ -44,7 +44,7 @@ test('inputSender encodes IME DOM codes in binary key frames', () => {
     send(data) { frames.push(new Uint8Array(data).slice()); },
   });
   const decoder = new TextDecoder();
-  for (const code of ['Lang1', 'Lang2', 'KanaMode', 'Convert', 'NonConvert']) {
+  for (const code of ['HangulMode', 'Lang1', 'Lang2', 'KanaMode', 'Convert', 'NonConvert']) {
     frames.length = 0;
     send({ type: 'key', action: 'down', code, modifiers: 0, repeat: false });
     send({ type: 'key', action: 'up', code, modifiers: 0, repeat: false });

@@ -429,6 +429,8 @@ final class PeerRow {
 
     let statusDot: ThemedView
     private let nameButton = HubActionControl()
+    private var copiedWithoutHover = false
+    private lazy var nameWidth = nameButton.widthAnchor.constraint(equalToConstant: 0)
     private let statusLabel = HubTheme.makeLabel("", size: 12, color: .secondaryLabelColor)
     private let statusSubtitleStack: NSStackView
     private var lastStableWidthLang: String?
@@ -508,11 +510,16 @@ final class PeerRow {
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameButton.translatesAutoresizingMaskIntoConstraints = false
         nameButton.focusRingCornerRadius = 4
+        nameButton.tracksHover = true
+        nameWidth.priority = .defaultHigh
+        nameWidth.isActive = true
         nameButton.addSubview(nameLabel)
         nameLabel.pinEdges(to: nameButton)
         nameButton.onClick = { [weak self] in
             guard let self else { return }
+            self.copiedWithoutHover = !self.nameButton.isHovering
             self.onCopyURL(self.currentPeer)
+            self.nameButton.refreshAppearance()
         }
         connectButton.onClick = { [weak self] in
             guard let self else { return }
@@ -552,6 +559,7 @@ final class PeerRow {
         copiedURL: Bool = false,
         lang: AppLanguage
     ) {
+        let nameChanged = currentPeer.name != peer.name
         currentPeer = peer
 
         let isViewing = peer.available && peer.viewing && !incoming
@@ -580,19 +588,33 @@ final class PeerRow {
             symbol: peer.deviceType == "desktop" ? "desktopcomputer" : "laptopcomputer",
             tone: peer.available ? .accent : .muted
         )
-        nameLabel.stringValue = peer.name
-        nameButton.isEnabled = peer.url != nil
-        nameButton.pointingHandCursor = peer.url != nil
-        nameButton.toolTip = peer.url?.absoluteString
+        let canCopyURL = peer.available && peer.url != nil
+        let copyTitle = lang.t("share.copyLink")
+        let copiedTitle = lang.t("share.copied")
+        if nameChanged || lastStableWidthLang != lang.resolvedCode || nameButton.isEnabled != canCopyURL {
+            let titles = canCopyURL ? [peer.name, copyTitle, copiedTitle] : [peer.name]
+            let font = nameLabel.font!
+            nameWidth.constant = titles.reduce(CGFloat.zero) {
+                max($0, ceil(($1 as NSString).size(withAttributes: [.font: font]).width) + 4)
+            }
+        }
+        if nameButton.isEnabled != canCopyURL {
+            nameButton.isEnabled = canCopyURL
+            nameButton.syncHover()
+        }
+        nameButton.onAppearance = { [weak self] _, _, hovering in
+            guard let self else { return }
+            let copied = canCopyURL && copiedURL && (hovering || self.copiedWithoutHover)
+            self.nameLabel.stringValue = copied ? copiedTitle : canCopyURL && hovering ? copyTitle : self.currentPeer.name
+            self.nameLabel.textColor = copied ? HubTheme.successGreen : .labelColor
+        }
+        nameButton.pointingHandCursor = canCopyURL
+        nameButton.toolTip = canCopyURL ? peer.url?.absoluteString : nil
         nameButton.customAccessibilityLabel = peer.name
 
         var activeSubtitle: NSView = statusSubtitleStack
         var statusToolTip: String?
-        if copiedURL {
-            statusDot.style = .fill(HubTheme.successGreen)
-            statusLabel.textColor = HubTheme.successGreen
-            statusLabel.stringValue = lang.t("share.copied")
-        } else if !peer.available, let wakeFeedback {
+        if !peer.available, let wakeFeedback {
             let color: NSColor = wakeFeedback.isError ? .systemOrange : HubTheme.successGreen
             statusDot.style = .fill(color)
             statusLabel.textColor = color

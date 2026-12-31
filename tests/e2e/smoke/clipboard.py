@@ -278,6 +278,26 @@ def _restore_local_os_clipboard(snap: dict[str, Any] | None) -> bool:
         return False
 
 
+def _write_windows_native_clipboard_text(text: str) -> bool:
+    """Write plain text directly to the native Windows clipboard independently of TailRemote."""
+    if platform.system() != "Windows":
+        return False
+    ps = (
+        "$ErrorActionPreference = 'Stop';"
+        "[Console]::InputEncoding = [System.Text.Encoding]::UTF8;"
+        "Add-Type -AssemblyName System.Windows.Forms;"
+        "$t = [Console]::In.ReadToEnd();"
+        "[System.Windows.Forms.Clipboard]::SetText($t);"
+    )
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", ps],
+        input=text.encode("utf-8"),
+        capture_output=True,
+        timeout=10.0,
+    )
+    return proc.returncode == 0
+
+
 def run_clipboard_smoke(cdp: CDPClient, session_id: str, url: str) -> CheckResult:
     """Exercise /api/clipboard roundtrip and live viewer paste-sync preservation on local hosts."""
     local_host = is_loopback_url(url)
@@ -523,12 +543,99 @@ def run_clipboard_smoke(cdp: CDPClient, session_id: str, url: str) -> CheckResul
         ) or {}
         preserve_ok = bool(preserve_res.get("ok"))
 
-        c6_ok = text_ok and html_ok and png_ok and preserve_ok
+        # 6e. Windows native clipboard -> GET /api/clipboard + viewer receipt (small + >64 KiB)
+        native_win_ok = True
+        if platform.system() == "Windows":
+            small_native = f"tailremote-native-small-{nonce}\r\n\t中文 😀"
+            large_native = f"tailremote-native-large-{nonce}-" + ("L" * 70000) + "-END"
+
+            def _check_native_text(expected: str) -> bool:
+                cdp.evaluate(
+                    """(() => {
+                      window.__trSmokeReceived = null;
+                      const cb = navigator.clipboard;
+                      window.__trSmokeOrigHasFocus = document.hasFocus;
+                      document.hasFocus = () => true;
+                      if (cb) {
+                        window.__trSmokeOrigWriteText = cb.writeText ? cb.writeText.bind(cb) : null;
+                        Object.defineProperty(cb, 'writeText', {
+                          configurable: true,
+                          value: async (v) => { window.__trSmokeReceived = v; },
+                        });
+                      } else {
+                        window.__trSmokeOrigCbDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+                        Object.defineProperty(navigator, 'clipboard', {
+                          configurable: true,
+                          value: { writeText: async (v) => { window.__trSmokeReceived = v; } },
+                        });
+                      }
+                    })()""",
+                    session_id,
+                    timeout=5.0,
+                )
+                try:
+                    if not _write_windows_native_clipboard_text(expected):
+                        return False
+                    res = cdp.evaluate(
+                        f"""(async () => {{
+                          const expected = {json.dumps(expected)};
+                          const deadline = Date.now() + 4000;
+                          let apiOk = false;
+                          let viewerOk = false;
+                          while (Date.now() < deadline) {{
+                            if (!viewerOk && window.__trSmokeReceived === expected) {{
+                              viewerOk = true;
+                            }}
+                            if (!apiOk) {{
+                              const r = await fetch('/api/clipboard', {{ cache: 'no-store' }});
+                              const d = await r.json().catch(() => ({{}}));
+                              if (r.ok && d?.text === expected) apiOk = true;
+                            }}
+                            if (apiOk && viewerOk) break;
+                            await new Promise(res => setTimeout(res, 100));
+                          }}
+                          return {{ ok: apiOk && viewerOk, apiOk, viewerOk }};
+                        }})()""",
+                        session_id,
+                        timeout=10.0,
+                    ) or {}
+                    return bool(res.get("ok"))
+                finally:
+                    cdp.evaluate(
+                        """(() => {
+                          try {
+                            if (window.__trSmokeOrigHasFocus) document.hasFocus = window.__trSmokeOrigHasFocus;
+                            if ('__trSmokeOrigWriteText' in window && navigator.clipboard) {
+                              Object.defineProperty(navigator.clipboard, 'writeText', {
+                                configurable: true,
+                                value: window.__trSmokeOrigWriteText || undefined,
+                              });
+                            } else if ('__trSmokeOrigCbDesc' in window) {
+                              if (window.__trSmokeOrigCbDesc) {
+                                Object.defineProperty(navigator, 'clipboard', window.__trSmokeOrigCbDesc);
+                              } else {
+                                delete navigator.clipboard;
+                              }
+                            }
+                          } catch (_) {}
+                          delete window.__trSmokeReceived;
+                          delete window.__trSmokeOrigHasFocus;
+                          delete window.__trSmokeOrigWriteText;
+                          delete window.__trSmokeOrigCbDesc;
+                        })()""",
+                        session_id,
+                        timeout=5.0,
+                    )
+
+            native_win_ok = _check_native_text(small_native) and _check_native_text(large_native)
+
+        c6_ok = text_ok and html_ok and png_ok and preserve_ok and native_win_ok
         c6_detail = (
             f"text={'ok' if text_ok else 'fail'}, "
             f"html={'ok' if html_ok else 'fail'}, "
             f"png={'ok' if png_ok else 'fail'}, "
             f"preserve={'ok' if preserve_ok else 'fail'}"
+            + (f", native_win={'ok' if native_win_ok else 'fail'}" if platform.system() == "Windows" else "")
         )
         check_result = CheckResult("7. Clipboard", c6_ok, c6_detail)
     finally:
@@ -559,3 +666,61 @@ def run_clipboard_smoke(cdp: CDPClient, session_id: str, url: str) -> CheckResul
         check_result.passed = False
         check_result.detail += ", restore=fail"
     return check_result
+
+
+def run_empty_clipboard_check(ws_url: str, base_url: str, status_state: dict[str, Any], wait_until: Any) -> None:
+    from .web_checks import _desktop_status
+    from .web_harness import LOOPBACK_OFFER_JS, cdp_case
+
+    previous = dict(status_state)
+    status_state.update(_desktop_status("clipboard"), platform="linux")
+    try:
+        with cdp_case(ws_url, LOOPBACK_OFFER_JS) as (cdp, _, sid, _diag):
+            cdp.call("Page.navigate", {"url": f"{base_url}/display/clipboard"}, session_id=sid)
+            wait_until(lambda: cdp.evaluate(
+                "window.__hostInput?.readyState === 'open' && document.getElementById('connection').hidden", sid
+            ), "Clipboard loopback did not connect")
+            posts = []
+
+            def record_post(method, params):
+                if method != "Network.requestWillBeSent":
+                    return
+                request = params["request"]
+                if request["method"] == "POST" and request["url"] == f"{base_url}/api/clipboard":
+                    posts.append(request.get("postData"))
+
+            cdp.on_event(record_post)
+            cdp.evaluate("""(() => {
+              const stage = document.getElementById('stage');
+              stage.focus();
+              window.pastes = 0;
+              window.__hostInput.binaryType = 'arraybuffer';
+              window.__hostInput.onmessage = ({data}) => {
+                if (data instanceof ArrayBuffer && new Uint8Array(data)[0] === 5) window.pastes++;
+              };
+              window.pasteViewerText = () => {
+                const mac = /Mac/i.test(navigator.platform);
+                const key = {code: 'KeyV', key: 'v', metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true};
+                stage.dispatchEvent(new KeyboardEvent('keydown', key));
+                const clipboardData = new DataTransfer();
+                clipboardData.setData('text/plain', 'viewer-paste');
+                const event = new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true});
+                document.activeElement.dispatchEvent(event);
+                stage.dispatchEvent(new KeyboardEvent('keyup', key));
+                if (!event.defaultPrevented) throw Error('Viewer missed paste event');
+              };
+            })()""", sid)
+            for index, frame in enumerate(([0x15], [0x12, 0, 0, 0, 0, 0]), 1):
+                cdp.evaluate(f"window.__hostInput.send(new Uint8Array({frame}))", sid)
+                cdp.evaluate(f"window.__hostInput.send(new Uint8Array([0x10, {index % 2}]))", sid)
+                wait_until(lambda: cdp.evaluate(
+                    "document.getElementById('stage').classList.contains('cursor-embedded')", sid
+                ) == bool(index % 2), "Clipboard frame did not reach viewer")
+                cdp.evaluate("window.pasteViewerText()", sid)
+                wait_until(lambda: cdp.evaluate(f"window.pastes === {index}", sid), "Paste shortcut missing")
+                expected = [] if index == 1 else [{"text": "viewer-paste"}]
+                if [json.loads(body) for body in posts] != expected:
+                    raise RuntimeError(f"Clipboard frame {frame} produced POSTs {posts!r}")
+    finally:
+        status_state.clear()
+        status_state.update(previous)

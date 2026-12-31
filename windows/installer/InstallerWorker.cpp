@@ -1,85 +1,14 @@
 #include "InstallerInternal.h"
 #include "I18n.h"
 #include "SetupError.h"
+#include "process/UserSessionLaunch.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <shellapi.h>
-#include <userenv.h>
-#include <wtsapi32.h>
 #include <cwchar>
 #include <string_view>
 
 namespace installer {
-namespace {
-
-std::wstring quoteWin32Arg(const std::wstring &arg) {
-    std::wstring out = L"\"";
-    for (size_t i = 0; i < arg.size(); ++i) {
-        size_t bs = 0;
-        while (i < arg.size() && arg[i] == L'\\') {
-            ++bs;
-            ++i;
-        }
-        if (i == arg.size()) {
-            out.append(bs * 2, L'\\');
-            break;
-        } else if (arg[i] == L'"') {
-            out.append(bs * 2 + 1, L'\\');
-            out.push_back(L'"');
-        } else {
-            out.append(bs, L'\\');
-            out.push_back(arg[i]);
-        }
-    }
-    out.push_back(L'"');
-    return out;
-}
-
-bool isRunningAsSystem() {
-    SID_IDENTIFIER_AUTHORITY ntAuth = SECURITY_NT_AUTHORITY;
-    PSID sysSid = nullptr;
-    if (!AllocateAndInitializeSid(&ntAuth, 1, SECURITY_LOCAL_SYSTEM_RID, 0, 0, 0, 0, 0, 0, 0, &sysSid))
-        return false;
-    BOOL isMember = FALSE;
-    CheckTokenMembership(nullptr, sysSid, &isMember);
-    FreeSid(sysSid);
-    if (isMember != FALSE) return true;
-    DWORD sessionId = 0;
-    return ProcessIdToSessionId(GetCurrentProcessId(), &sessionId) && sessionId == 0;
-}
-
-bool launchTrayInActiveUserSession(const std::wstring &app, const std::wstring &installDir, bool openPanel) {
-    DWORD sessionId = WTSGetActiveConsoleSessionId();
-    if (sessionId == 0xFFFFFFFF) return false;
-    HANDLE userToken = nullptr;
-    if (!WTSQueryUserToken(sessionId, &userToken)) return false;
-
-    LPVOID envBlock = nullptr;
-    const BOOL hasEnv = CreateEnvironmentBlock(&envBlock, userToken, FALSE);
-
-    std::wstring cmd = quoteWin32Arg(app);
-    if (!openPanel) cmd += L" --tray";
-    wchar_t desktop[] = L"winsta0\\default";
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.lpDesktop = desktop;
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_SHOWNORMAL;
-    PROCESS_INFORMATION pi{};
-    const DWORD flags = hasEnv ? CREATE_UNICODE_ENVIRONMENT : 0;
-    const BOOL ok = CreateProcessAsUserW(
-        userToken, app.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-        flags, hasEnv ? envBlock : nullptr, installDir.c_str(), &si, &pi);
-    if (ok) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    if (hasEnv && envBlock) DestroyEnvironmentBlock(envBlock);
-    CloseHandle(userToken);
-    return ok != FALSE;
-}
-
-} // namespace
 
 InstallerLaunchArgs parseInstallerCommandLine(const std::wstring &defaultDir, std::string &langOut) {
     InstallerLaunchArgs out;
@@ -145,8 +74,8 @@ std::optional<int> runInstallerWorkerOrSilent(const InstallerLaunchArgs &args, c
             auto exe = selfPath();
             sei.lpFile = exe.c_str();
             std::wstring elevParams = L"--setup --parent-pid " + std::to_wstring(GetCurrentProcessId());
-            if (!gSetupExe.empty()) elevParams += L" --setup-exe " + quoteWin32Arg(gSetupExe);
-            if (!gPayloadDir.empty()) elevParams += L" --payload-dir " + quoteWin32Arg(gPayloadDir);
+            if (!gSetupExe.empty()) elevParams += L" --setup-exe " + tv::quoteWin32Arg(gSetupExe);
+            if (!gPayloadDir.empty()) elevParams += L" --payload-dir " + tv::quoteWin32Arg(gPayloadDir);
             elevParams += args.uninstall ? L" --uninstall /VERYSILENT" : L" /VERYSILENT";
             if (!args.uninstall) {
                 if (args.openPanelAfterSilent) elevParams += L" --open-panel";
@@ -175,15 +104,8 @@ std::optional<int> runInstallerWorkerOrSilent(const InstallerLaunchArgs &args, c
         bool ok = args.uninstall ? performUninstall(err, &code)
                                  : performInstall(installDir, installSvc, false, err, &code);
         if (ok && !args.uninstall) {
-            auto app = tv::fs::join(installDir, L"TailRemote.exe");
-            if (tv::fs::exists(app)) {
-                if (isRunningAsSystem()) {
-                    launchTrayInActiveUserSession(app, installDir, args.openPanelAfterSilent);
-                } else {
-                    ShellExecuteW(nullptr, L"open", app.c_str(), args.openPanelAfterSilent ? nullptr : L"--tray",
-                                  installDir.c_str(), SW_SHOWNORMAL);
-                }
-            }
+            tv::relaunchAppForCurrentSession(tv::fs::join(installDir, L"TailRemote.exe"),
+                                             installDir, args.openPanelAfterSilent);
         }
         return ok ? 0 : static_cast<int>(code ? code : 1u);
     }
@@ -193,11 +115,11 @@ std::optional<int> runInstallerWorkerOrSilent(const InstallerLaunchArgs &args, c
 bool runElevatedSetupWorker(HWND owner, bool uninstall, const std::wstring &dir, bool svc, bool desk,
                             std::wstring &errOut) {
     std::wstring params = L"--setup --parent-pid " + std::to_wstring(GetCurrentProcessId());
-    if (!gSetupExe.empty()) params += L" --setup-exe " + quoteWin32Arg(gSetupExe);
-    if (!gPayloadDir.empty()) params += L" --payload-dir " + quoteWin32Arg(gPayloadDir);
+    if (!gSetupExe.empty()) params += L" --setup-exe " + tv::quoteWin32Arg(gSetupExe);
+    if (!gPayloadDir.empty()) params += L" --payload-dir " + tv::quoteWin32Arg(gPayloadDir);
     params += uninstall
         ? L" --run-uninstall"
-        : (L" --run-install " + quoteWin32Arg(dir) + L" " + (svc ? L"1 " : L"0 ") + (desk ? L"1" : L"0"));
+        : (L" --run-install " + tv::quoteWin32Arg(dir) + L" " + (svc ? L"1 " : L"0 ") + (desk ? L"1" : L"0"));
     SHELLEXECUTEINFOW sei{sizeof sei};
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.hwnd = owner;

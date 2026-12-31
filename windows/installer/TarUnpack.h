@@ -13,6 +13,12 @@ extern "C" {
 #endif
 
 /*
+ * CRT-free checked wide-string append. Restores dst's original NUL terminator
+ * and returns 0 on overflow.
+ */
+int TrWideCatChecked(wchar_t *dst, size_t cap, const wchar_t *src);
+
+/*
  * Strictly extract a USTAR/PAX/GNU tar archive in memory into stageDir.
  * Rejects absolute paths, traversal, reserved DOS names, control/illegal chars,
  * and non-file/non-directory entry types.

@@ -1,0 +1,231 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 730" width="900" height="730" role="img" aria-label="TailRemote Architecture: Native 3-OS Hosts, TailVision Quality Engine, Hardware Encoder, TailRTC, TailHTTP, and Zero-Relay P2P Viewers (Light)">
+  <title>TailRemote Zero-Framework Architecture</title>
+  <desc>End-to-end vertical architecture of TailRemote: native macOS (Swift), Windows (C++), and Linux (C11) hosts capture raw frames into the TailVision closed-loop C11 image quality engine, drive HEVC/H.264 hardware silicon encoding, and stream via TailRTC over direct zero-relay P2P UDP (Tailscale WireGuard or LAN) while TailHTTP serves the embedded Web UI and signaling over TLS/HTTP on port 7443.</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+      .flow-down { stroke-dasharray: 5 5; animation: flowDown 1.2s linear infinite; }
+      .pulse { animation: pulseGlow 2.6s ease-in-out infinite; }
+      @keyframes flowDown { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
+      @keyframes pulseGlow { 0%, 100% { opacity: 0.95; } 50% { opacity: 0.45; } }
+      @media (prefers-reduced-motion: reduce) { .flow-down, .pulse { animation: none; } }
+    </style>
+    <linearGradient id="bgAL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+    <linearGradient id="coreStrokeL" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#16a34a"/>
+      <stop offset="50%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+    <linearGradient id="httpStrokeL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="httpFlowL" gradientUnits="userSpaceOnUse" x1="0" y1="226" x2="0" y2="262">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="p2pFlowL" gradientUnits="userSpaceOnUse" x1="0" y1="600" x2="0" y2="566">
+      <stop offset="0%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="bridgeFlowL" gradientUnits="userSpaceOnUse" x1="638" y1="0" x2="662" y2="0">
+      <stop offset="0%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="0" y="0" width="900" height="730" rx="16" fill="url(#bgAL)"/>
+  <rect x="0.5" y="0.5" width="899" height="729" rx="15.5" fill="none" stroke="#0f172a" stroke-opacity="0.09"/>
+
+  <!-- Header & Column Labels -->
+  <text x="18" y="29" class="mono" font-size="11.5" font-weight="600" letter-spacing="0.06em" fill="#1d4ed8">ARCHITECTURE</text>
+  <text x="212" y="29" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#64748b">NATIVE UI</text>
+  <text x="379" y="29" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#64748b">CAPTURE</text>
+  <text x="550" y="29" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#64748b">AUDIO</text>
+  <text x="772" y="29" text-anchor="middle" class="mono" font-size="11.5" font-weight="600" fill="#0369a1">TAILHTTP</text>
+
+  <!-- Band 1 (Left): 3-OS Native Host Matrix -->
+  <!-- Row 1: macOS -->
+  <rect x="18" y="42" width="620" height="56" rx="11" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.10"/>
+  <svg x="30" y="52" width="15" height="15" viewBox="0 0 24 24" fill="#0f172a">
+    <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.37 2.83M15.96 6.33c.67-.81 1.12-1.94 1-3.08-.96.04-2.13.64-2.82 1.45-.61.7-1.15 1.85-.99 2.97 1.07.08 2.15-.54 2.81-1.34z"/>
+  </svg>
+  <text x="50" y="65" class="sans" font-size="15" font-weight="650" fill="#0f172a">macOS</text>
+  <text x="50" y="85" class="sans" font-size="12" font-weight="500" fill="#15803d">Swift</text>
+
+  <rect x="140" y="52" width="144" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="212" y="74.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">AppKit</text>
+
+  <rect x="292" y="52" width="174" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="379" y="74.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">ScreenCaptureKit · VT</text>
+
+  <rect x="474" y="52" width="152" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="550" y="74.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">AudioToolbox · VDD</text>
+
+  <!-- Row 2: Windows -->
+  <rect x="18" y="106" width="620" height="56" rx="11" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.10"/>
+  <svg x="30" y="116.5" width="14" height="14" viewBox="0 0 24 24" fill="#0f172a">
+    <path d="M3 5.55 10.35 4.5v7.05H3V5.55zm8.4-1.2L21 3v8.55h-9.6V4.35zM3 12.55h7.35v7.05L3 18.55v-6zm8.4 0H21V21l-9.6-1.35v-7.1z"/>
+  </svg>
+  <text x="50" y="129" class="sans" font-size="15" font-weight="650" fill="#0f172a">Windows</text>
+  <text x="50" y="149" class="sans" font-size="12" font-weight="500" fill="#15803d">C++</text>
+
+  <rect x="140" y="116" width="144" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="212" y="138.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">Win32 · Direct2D</text>
+
+  <rect x="292" y="116" width="174" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="379" y="138.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">DXGI · WMF</text>
+
+  <rect x="474" y="116" width="152" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="550" y="138.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">WASAPI · TailOpus</text>
+
+  <!-- Row 3: Linux -->
+  <rect x="18" y="170" width="620" height="56" rx="11" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.10"/>
+  <svg x="30" y="180.5" width="14" height="14" viewBox="0 0 24 24" fill="none">
+    <rect x="2" y="3.5" width="20" height="17" rx="3.5" fill="#0f172a"/>
+    <path d="M7.5 9.5L11 12.2L7.5 14.9" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="13" y1="15" x2="16.8" y2="15" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round"/>
+  </svg>
+  <text x="50" y="193" class="sans" font-size="15" font-weight="650" fill="#0f172a">Linux</text>
+  <text x="50" y="213" class="sans" font-size="12" font-weight="500" fill="#15803d">C11</text>
+
+  <rect x="140" y="180" width="144" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="212" y="202.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">Wayland Hub</text>
+
+  <rect x="292" y="180" width="174" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="379" y="202.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">Wayland · VA-API</text>
+
+  <rect x="474" y="180" width="152" height="36" rx="8" fill="#f1f5f9"/>
+  <text x="550" y="202.5" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#0f172a">PipeWire · TailOpus</text>
+
+  <!-- Band 1 (Right): TailHTTP -->
+  <rect x="662" y="42" width="220" height="184" rx="11" fill="#ffffff" stroke="url(#httpStrokeL)" stroke-width="1.4"/>
+  <rect x="674" y="52" width="196" height="36" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.07"/>
+  <text x="772" y="74.5" text-anchor="middle" class="mono" font-size="13" font-weight="650" fill="#0369a1">Network.framework</text>
+
+  <rect x="674" y="116" width="196" height="36" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.07"/>
+  <text x="772" y="138.5" text-anchor="middle" class="mono" font-size="13" font-weight="650" fill="#4f46e5">Winsock2</text>
+
+  <rect x="674" y="180" width="196" height="36" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.07"/>
+  <text x="772" y="202.5" text-anchor="middle" class="mono" font-size="13" font-weight="650" fill="#15803d">POSIX Sockets</text>
+
+  <!-- Connectors: Band 1 -> Band 2 -->
+  <path d="M328 228 V255" fill="none" stroke="#16a34a" stroke-width="2" class="flow-down"/>
+  <polygon points="323.5,254 328,262 332.5,254" fill="#16a34a"/>
+  <text x="340" y="249" class="mono" font-size="13" font-weight="600" fill="#15803d">raw frames</text>
+
+  <path d="M702 228 V255" fill="none" stroke="url(#httpFlowL)" stroke-width="2" class="flow-down"/>
+  <polygon points="697.5,254 702,262 706.5,254" fill="#6366f1"/>
+  <text x="714" y="249" class="mono" font-size="12.5" font-weight="600" fill="#0369a1">TLS / HTTP</text>
+
+  <!-- Band 2 (Left Hero): TailVision -->
+  <rect x="18" y="264" width="620" height="216" rx="13" fill="#ffffff" stroke="url(#coreStrokeL)" stroke-width="1.5"/>
+  <circle cx="36" cy="285" r="4.5" fill="#16a34a" class="pulse"/>
+  <text x="49" y="290" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">TailVision<tspan class="mono" font-size="13" font-weight="500" fill="#1d4ed8"> · Smart image quality engine</tspan></text>
+
+  <!-- 2x2 Grid inside TailVision -->
+  <rect x="32" y="304" width="291" height="76" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="46" y="326" class="mono" font-size="13.5" font-weight="600" fill="#1d4ed8">01</text>
+  <text x="71" y="326" class="sans" font-size="14.5" font-weight="700" fill="#0f172a">Content-aware</text>
+  <text x="46" y="347" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Detects scrolling, repaints and tiny edits</text>
+  <text x="46" y="365" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">after the desktop has been idle.</text>
+
+  <rect x="333" y="304" width="291" height="76" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="347" y="326" class="mono" font-size="13.5" font-weight="600" fill="#1d4ed8">02</text>
+  <text x="372" y="326" class="sans" font-size="14.5" font-weight="700" fill="#0f172a">Adaptive quality</text>
+  <text x="347" y="347" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Sets a quality target for each frame</text>
+  <text x="347" y="365" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">based on the available bandwidth.</text>
+
+  <rect x="32" y="390" width="291" height="76" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="46" y="412" class="mono" font-size="13.5" font-weight="600" fill="#1d4ed8">03</text>
+  <text x="71" y="412" class="sans" font-size="14.5" font-weight="700" fill="#0f172a">Hardware-aware</text>
+  <text x="46" y="433" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Tracks frames in flight and how the GPU</text>
+  <text x="46" y="451" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">encoder responds to quality changes.</text>
+
+  <rect x="333" y="390" width="291" height="76" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="347" y="412" class="mono" font-size="13.5" font-weight="600" fill="#1d4ed8">04</text>
+  <text x="372" y="412" class="sans" font-size="14.5" font-weight="700" fill="#0f172a">Continuous learning</text>
+  <text x="347" y="433" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Uses actual frame size and visual error</text>
+  <text x="347" y="451" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">to refine the next frame’s target.</text>
+
+  <!-- Feedback Loop Arrows: Band 2 <-> Band 3 -->
+  <path d="M102 482 V509" fill="none" stroke="#16a34a" stroke-width="2" class="flow-down"/>
+  <polygon points="97.5,508 102,516 106.5,508" fill="#16a34a"/>
+  <text x="114" y="503" class="mono" font-size="13" font-weight="600" fill="#15803d">quality target + frame</text>
+
+  <path d="M394 516 V489" fill="none" stroke="#6366f1" stroke-width="2" class="flow-down"/>
+  <polygon points="389.5,490 394,482 398.5,490" fill="#6366f1"/>
+  <text x="406" y="503" class="mono" font-size="13" font-weight="600" fill="#4f46e5">actual bytes + error</text>
+
+  <!-- Band 3 (Left): Hardware Encoder -->
+  <rect x="18" y="518" width="620" height="46" rx="11" fill="#ffffff" stroke="#0f172a" stroke-opacity="0.10"/>
+  <text x="328" y="546.5" text-anchor="middle" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">Hardware Encoder<tspan class="mono" font-size="13" font-weight="500" fill="#1d4ed8"> · HEVC / H.264 silicon</tspan></text>
+
+  <!-- Feedback Loop Arrows: Band 3 <-> Band 4 -->
+  <path d="M102 566 V593" fill="none" stroke="#16a34a" stroke-width="2" class="flow-down"/>
+  <polygon points="97.5,592 102,600 106.5,592" fill="#16a34a"/>
+  <text x="114" y="587" class="mono" font-size="13" font-weight="600" fill="#15803d">encoded stream</text>
+
+  <path d="M394 600 V573" fill="none" stroke="#6366f1" stroke-width="2" class="flow-down"/>
+  <polygon points="389.5,574 394,566 398.5,574" fill="#6366f1"/>
+  <text x="406" y="587" class="mono" font-size="13" font-weight="600" fill="#4f46e5">live bandwidth budget</text>
+
+  <!-- Band 4 (Left Hero): Shared C11 TailRTC Core -->
+  <rect x="18" y="602" width="620" height="110" rx="13" fill="#ffffff" stroke="url(#coreStrokeL)" stroke-width="1.5"/>
+  <circle cx="36" cy="623" r="4.5" fill="#16a34a" class="pulse"/>
+  <text x="49" y="628" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">TailRTC<tspan class="mono" font-size="13" font-weight="500" fill="#1d4ed8"> · Shared C11 WebRTC</tspan></text>
+
+  <!-- 4 C11 Core Modules -->
+  <rect x="32" y="650" width="142" height="46" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="103" y="677.5" text-anchor="middle" class="sans" font-size="13" font-weight="600" fill="#0f172a">ICE / STUN</text>
+
+  <rect x="182" y="650" width="142" height="46" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="253" y="677.5" text-anchor="middle" class="sans" font-size="13" font-weight="600" fill="#0f172a">DTLS / SRTP</text>
+
+  <rect x="332" y="650" width="142" height="46" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="403" y="677.5" text-anchor="middle" class="sans" font-size="13" font-weight="600" fill="#0f172a">TWCC / GCC</text>
+
+  <rect x="482" y="650" width="142" height="46" rx="8" fill="#f8fafc" stroke="#0f172a" stroke-opacity="0.08"/>
+  <text x="553" y="677.5" text-anchor="middle" class="sans" font-size="13" font-weight="600" fill="#0f172a">SCTP / Input</text>
+
+  <!-- Right Column Middle (y=264..564): Web & Native Viewers -->
+  <rect x="662" y="264" width="220" height="300" rx="13" fill="#ffffff" stroke="url(#httpStrokeL)" stroke-width="1.4"/>
+  <circle cx="678" cy="285" r="4.5" fill="#4f46e5"/>
+  <text x="690" y="290" class="sans" font-size="14.5" font-weight="650" fill="#0f172a">Web &amp; Native Viewers</text>
+  <text x="674" y="310" class="sans" font-size="12" font-weight="500" fill="#64748b">Embedded Web UI · Zero install</text>
+  <line x1="674" y1="324" x2="870" y2="324" stroke="#0f172a" stroke-opacity="0.08"/>
+
+  <rect x="674" y="348" width="196" height="54" rx="8" fill="#f1f5f9"/>
+  <text x="772" y="379.5" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">HW Decode · 120fps Cursor</text>
+
+  <rect x="674" y="416" width="196" height="54" rx="8" fill="#f1f5f9"/>
+  <text x="772" y="447.5" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Touch · File Drop</text>
+
+  <rect x="674" y="484" width="196" height="54" rx="8" fill="#f1f5f9"/>
+  <text x="772" y="515.5" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Browser · iPad · Desktop</text>
+
+  <!-- Connector: Zero-Relay P2P -> Web & Native Viewers -->
+  <path d="M702 600 V573" fill="none" stroke="url(#p2pFlowL)" stroke-width="2" class="flow-down"/>
+  <polygon points="697.5,574 702,566 706.5,574" fill="#0284c7"/>
+  <text x="714" y="587" class="mono" font-size="12.5" font-weight="600" fill="#15803d">direct WebRTC UDP</text>
+
+  <!-- Horizontal Bridge: TailRTC -> Zero-Relay P2P -->
+  <path d="M640 657 H655" fill="none" stroke="url(#bridgeFlowL)" stroke-width="2" class="flow-down"/>
+  <polygon points="654,652.5 661,657 654,661.5" fill="#0284c7"/>
+
+  <!-- Right Column Bottom (y=602..712): Zero-Relay P2P -->
+  <rect x="662" y="602" width="220" height="110" rx="13" fill="#ffffff" stroke="url(#httpStrokeL)" stroke-width="1.4"/>
+  <circle cx="678" cy="623" r="4.5" fill="#0284c7"/>
+  <text x="690" y="628" class="sans" font-size="14.5" font-weight="650" fill="#0f172a">Zero-Relay P2P</text>
+
+  <rect x="674" y="640" width="196" height="28" rx="7" fill="#f1f5f9"/>
+  <text x="772" y="658.5" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Tailscale · LAN / VPN</text>
+
+  <rect x="674" y="674" width="196" height="28" rx="7" fill="#f1f5f9"/>
+  <text x="772" y="692.5" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#1e293b">Direct UDP · No Cloud</text>
+</svg>

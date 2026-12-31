@@ -54,9 +54,9 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 
 | プラットフォーム | 要件 | 直接ダウンロード |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.50 MB) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.53 MB) · [ポータブル .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.32 MB) · [対応マトリクス](../../linux/README.md) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.57 MB) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.56 MB) · [ポータブル .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.36 MB) · [対応マトリクス](../../linux/README.md) |
 
 1. **ホストを導入** - macOS では **TailRemote.app** を `/Applications` にドラッグして**画面収録**と**アクセシビリティ**を許可します。Windows では単一ファイルインストーラを実行します（詳細は [windows/README.md](../../windows/README.md)）。Linux (Wayland) では `.pkg.tar.zst` または `.deb` パッケージをインストールして `tailremote-host.service` を有効化します（対応マトリクス全文は [linux/README.md](../../linux/README.md) を参照）。
 2. **HTTPS 証明書を有効化** - [Tailscale 管理コンソール](https://login.tailscale.com/admin/dns) で HTTPS 証明書を有効にするか、TailRemote を **LAN / VPN** モードへ切り替えます（ローカル LAN、Headscale、NetBird、ZeroTier、カスタム WireGuard 対応）。
@@ -102,24 +102,44 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote ゼロリレー P2P アーキテクチャ：任意のブラウザから Tailscale WireGuard または LAN 経由で macOS・Windows・Linux ホストへ WebRTC DTLS/SRTP で直接接続" />
-</picture>
-<br /><br />
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />
-  <img src="../assets/stack-dark.svg" width="900" alt="TailRemote ゼロフレームワーク・ネイティブ構成：ScreenCaptureKit・DXGI・Wayland/PipeWire キャプチャ、VideoToolbox・NVENC/AMF/QSV・VA-API ハードウェア HEVC、独自 TailRTC を採用（Electron / Qt 不使用）" />
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/architecture-light.svg" />
+  <img src="../assets/architecture-dark.svg" width="900" alt="ネイティブホストから Web・ネイティブクライアントまでの TailRemote の構成" />
 </picture>
 </div>
 
 <br />
 
-- **C 言語製の独自 WebRTC エンジン（`TailRTC`）** - 巨大な Google `libwebrtc` を小型の C11 スタック（[`tailrtc/`](../../tailrtc/README.md)）で置き換え、ハードウェア HEVC/H.264（`VideoToolbox`、NVENC、AMF、QuickSync、VA-API）、Opus 音声（macOS は Apple `AudioToolbox`、Windows・Linux は内蔵 `TailOpus`）、輻輳制御、データチャネルをサポート。署名済み macOS `.dmg` を **`0.50 MB`** に抑えます。
-- **フレームワーク非依存のネイティブホスト** - OS API に直接記述：macOS は AppKit + `Network.framework` のみ、Windows は Win32/Direct2D + Winsock2 のみ（`0.53 MB` インストーラ）、Linux は C11 製のネイティブ Wayland Hub UI、PipeWire 音声、Wayland/ポータルによるキャプチャ＆入力、クリップボード、自動ディスプレイ復帰＆スリープ抑止、Wake-on-LAN を実装（[linux/README.md](../../linux/README.md)）。WebView・FFmpeg・外部 DLL は一切不要です。
-- **デスクトップとタッチの両方に最適化** - macOS・Windows ではフレームレスな独立アプリウィンドウ、Linux ではネイティブ Wayland Hub UI で動作。スマートフォン・タブレットでは滑らかなローカルカーソル、片手で長押し＆スライドしてドラッグできるフローティング操作、OS 連動修飾キー（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、**`Maxxing`** / **`Data Saver`** ストリームモード、3 ゾーンのドラッグ＆ドロップ転送（**ダウンロード**、**デスクトップ**、**クリップボード**）を提供します。
-- **仮想ディスプレイとリモートロック解除** - ヘッドレス Mac でネイティブ HiDPI Retina 仮想ディスプレイを生成し、Windows では SHA-256 検証付きでオープンソース VDD を 1 クリック導入、Linux ではネイティブ仮想ディスプレイ（Hyprland、Sway、GNOME、KDE Plasma 6）に対応。ロック画面・UAC 入力はローカル専用の極小 `SMAppService` LaunchDaemon / Windows サービスで安全に処理します。
+<details>
+<summary>TailRemote の構成をテキストで表示</summary>
+
+| ネイティブホスト | 言語、UI、キャプチャ、コーデック、ディスプレイ、通信 |
+| --- | --- |
+| macOS | Swift · AppKit · ScreenCaptureKit · VideoToolbox · AudioToolbox · CGVirtualDisplay · `Network.framework` |
+| Windows | C++ · Win32/Direct2D · DXGI/WGC · WMF/NVENC/AMF/QSV · WASAPI · `TailOpus` · 署名済み VDD · Winsock2 |
+| Linux | C11 · Wayland Hub + SNI システムトレイ · Wayland/PipeWire/Portal · VA-API/NVENC · `TailOpus` · POSIX sockets |
+
+**閉ループのメディアパイプライン**
+
+未圧縮フレーム → `TailVision` ↔ ハードウェアエンコーダー (HEVC / H.264 / Main10 HDR) ↔ `TailRTC`
+
+- **`TailVision`** は画面の動きを捉え、各フレームの圧縮サイズと視覚誤差から継続的に学習しながら、利用可能な帯域幅と GPU 負荷に合わせて画質を最適化します。
+- **[`TailRTC`](../../tailrtc/README.md)** は純粋な C11 で実装された WebRTC スタックで、ICE/STUN、DTLS 1.2、SRTP、TWCC/GCC 輻輳制御、バイナリ SCTP DataChannel（`0x01..0x16`）、Audio RED を備えています。
+- **`TailHTTP`** は外部依存なしで組み込み Web UI とシグナリングを HTTP/1.1 で提供します。直接接続モードではポート `7444` の先頭バイトから TLS と HTTP を自動判別し、ホスト側のワンタップ承認または 6 桁のアクセスコードによる認証、ランダムなセッション Cookie の発行、信頼済み端末の即時取り消しに対応します。
+- **中継なしの P2P** によりメディアは UDP で直接転送されます。Tailscale 経由では WireGuard 上で動作し、同一 LAN 内で直接到達できる場合は自動で LAN 経路へ昇格します。直接接続モードでは LAN または VPN を使用します。
+- **組み込み Web UI** はインストール不要でブラウザの証明書警告も出ず、WebRTC ハードウェアデコード、120 fps ローカルカーソル、タッチジェスチャー、ドラッグ＆ドロップ転送に対応します。
+- **TLS ピニング対応のネイティブクライアント** として iOS/iPadOS、Android、デスクトップ、Steam Deck をカバーします。
+
+</details>
+
+<br />
+
+- **純粋な C11 製 WebRTC エンジン（`TailRTC`）＆ `TailVision` 画質エンジン** - 巨大な Google `libwebrtc` を軽量な C11 スタック（[`tailrtc/`](../../tailrtc/README.md)）で置き換え、ハードウェア HEVC/H.264（`VideoToolbox`、NVENC、AMF、QuickSync、VA-API）、Opus 音声（macOS は Apple `AudioToolbox`、Windows・Linux は内蔵 `TailOpus`）、輻輳制御、データチャネルをサポートし、署名済み macOS `.dmg` を **`0.57 MB`** に抑えます。さらに GPU エンコーダーの上位で純粋な C11 製の閉ループ画質制御エンジン `TailVision` が動作し、不安定な回線でも少ない帯域で文字を鮮明に、スクロールを滑らかに保ちます。 [TailVision の仕組み](https://lewiso.com/writing/tailvision-for-human-eyes)
+- **フレームワーク非依存のネイティブホスト** - OS のネイティブ API だけで直接実装しています。macOS は純粋な AppKit と `Network.framework`、Windows は純粋な Win32/Direct2D と Winsock2（`0.56 MB` インストーラ）、Linux は純粋な C11 製 Wayland Hub と SNI システムトレイ、PipeWire 音声、Wayland/Portal キャプチャ＆入力、Desktop Portal 経由のクリップボード、自動ディスプレイ復帰＆スリープ抑止、Wake-on-LAN を備えます（[linux/README.md](../../linux/README.md)）。Electron・Qt・WebView・FFmpeg・同梱ランタイム DLL は一切不要です。
+- **直接接続のワンタップ承認＆単一ポート `7444` の TLS/HTTP** - `TailHTTP` が外部依存ゼロでポート `7444` 上の TLS と HTTP を同時提供し、ホスト側でのワンタップ承認と 6 桁のアクセスコードを並行利用でき、ランダムなセッション Cookie と端末の即時取り消しにも対応します。ブラウザには証明書警告が出ず、ネイティブクライアントは TLS ピニングを強制し、Tailnet 接続時に同一ローカルネットワーク上にいる場合は自動で直接 LAN 経路へ切り替わります。
+- **デスクトップとタッチの両方に最適化** - macOS・Windows ではフレームレスな独立アプリウィンドウ、Linux ではネイティブ Wayland Hub UI として起動し、ドラッグ移動できるトップバーと 120 fps ローカルカーソルを備えます。スマートフォン・タブレットでは長押し右クリックや片手ホールド＆スライドドラッグ対応のフローティングタッチ操作、OS 連動修飾キー（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、**`Maxxing`** / **`Data Saver`** ストリームモード、ドラッグ＆ドロップ転送（**ダウンロード**、**デスクトップ**、**クリップボード**）を提供します。
+- **仮想ディスプレイとリモートロック解除** - ヘッドレス Mac でネイティブ HiDPI 仮想ディスプレイを生成し、Windows では署名済み仮想ディスプレイドライバ（VDD）を 1 クリックで導入、Linux ではネイティブ仮想ディスプレイ（Hyprland、Sway、GNOME、KDE Plasma 6）に対応します。さらにオプションのローカル常駐ヘルパーにより、ロック画面（Ctrl+Alt+Del）の解除、UAC プロンプトへの応答、タスクマネージャーなどの管理者権限アプリの遠隔操作にも対応します。
+- **実運用のエッジケースに対応** - クラウド中継なしの P2P 双方向クリップボードおよびストリーミングドラッグ＆ドロップ転送、混在 DPI・マルチモニター座標マッピング、日本語・中国語・韓国語 IME とクロス OS キーマップ対応、旧型・GPU なし環境での自動ソフトウェア H.264 フォールバック、パケットロスの多い Wi-Fi / モバイル回線での TWCC 輻輳制御と自動再接続を備えます。
 
 <br />
 
@@ -141,7 +161,8 @@ tailremote stop                                            # ホストを停止 
 <br />
 
 ```sh
-# macOS (Swift 5.10+ / Xcode Command Line Tools)
+# macOS (Swift 5.10+ / Xcode Command Line Tools + CMake)
+./tailrtc/scripts/build_mbedtls_min.sh
 ./macos/install.sh
 open ~/Applications/TailRemote.app
 

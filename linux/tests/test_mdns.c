@@ -452,6 +452,80 @@ int main(void) {
     tr_mdns_stop(ts_mdns);
     tr_mdns_stop(compete_mdns);
 
+    /* Dual-active (Tailscale URL + Direct Network LAN IP/port/scheme + id=) wire & multicast round-trip */
+    tr_mdns_config_t dual_cfg;
+    memset(&dual_cfg, 0, sizeof(dual_cfg));
+    snprintf(dual_cfg.display_name, sizeof(dual_cfg.display_name), "Omarchy Dual %ld", pid);
+    snprintf(dual_cfg.device_id, sizeof(dual_cfg.device_id), "0123456789abcdef0123456789abcdef");
+    snprintf(dual_cfg.host_ip, sizeof(dual_cfg.host_ip), "192.168.1.55");
+    strcpy(dual_cfg.host_key, "0123456789abcdef0123456789abcdef0123456789_");
+    dual_cfg.port = 7444;
+    snprintf(dual_cfg.scheme, sizeof(dual_cfg.scheme), "http");
+    snprintf(dual_cfg.url, sizeof(dual_cfg.url), "https://omarchy.tail1234.ts.net:7443");
+
+    ann_len = tr_mdns_build_announce(&dual_cfg, 120, pkt, sizeof(pkt));
+    verify_records(pkt, ann_len, 120, dual_cfg.display_name);
+    {
+        uint16_t total_rr = (uint16_t)(rd_u16(pkt + 6) + rd_u16(pkt + 10));
+        bool saw_dual_txt = false;
+        size_t off = 12;
+        for (uint16_t i = 0; i < total_rr; ++i) {
+            off = skip_dns_name(pkt, ann_len, off);
+            CHECK(off + 10 <= ann_len);
+            uint16_t rtype = rd_u16(pkt + off);
+            uint16_t rdlen = rd_u16(pkt + off + 8);
+            off += 10;
+            CHECK(off + rdlen <= ann_len);
+            if (rtype == 16) {
+                saw_dual_txt = true;
+                CHECK(txt_contains(pkt + off, rdlen, "k=0123456789abcdef0123456789abcdef0123456789_"));
+                CHECK(txt_contains(pkt + off, rdlen, "id=0123456789abcdef0123456789abcdef"));
+                CHECK(txt_contains(pkt + off, rdlen, "url=https://omarchy.tail1234.ts.net:7443"));
+                CHECK(txt_contains(pkt + off, rdlen, "host=192.168.1.55"));
+                CHECK(txt_contains(pkt + off, rdlen, "port=7444"));
+                CHECK(txt_contains(pkt + off, rdlen, "scheme=http"));
+                CHECK(!txt_has_key(pkt + off, rdlen, "token="));
+            }
+            off += rdlen;
+        }
+        CHECK(saw_dual_txt);
+    }
+
+    /* Tailscale-only with device_id includes id= and url= while omitting host=/port=/scheme= */
+    tr_mdns_config_t ts_id_cfg = ts_cfg;
+    strcpy(ts_id_cfg.host_key, dual_cfg.host_key);
+    snprintf(ts_id_cfg.device_id, sizeof(ts_id_cfg.device_id), "fedcba9876543210fedcba9876543210");
+    ann_len = tr_mdns_build_announce(&ts_id_cfg, 120, pkt, sizeof(pkt));
+    verify_tailscale_records(pkt, ann_len, 120, ts_id_cfg.display_name);
+    {
+        uint16_t total_rr = (uint16_t)(rd_u16(pkt + 6) + rd_u16(pkt + 10));
+        bool saw_ts_id_txt = false;
+        size_t off = 12;
+        for (uint16_t i = 0; i < total_rr; ++i) {
+            off = skip_dns_name(pkt, ann_len, off);
+            uint16_t rtype = rd_u16(pkt + off);
+            uint16_t rdlen = rd_u16(pkt + off + 8);
+            off += 10;
+            if (rtype == 16) {
+                saw_ts_id_txt = true;
+                CHECK(txt_contains(pkt + off, rdlen, "k=0123456789abcdef0123456789abcdef0123456789_"));
+                CHECK(txt_contains(pkt + off, rdlen, "id=fedcba9876543210fedcba9876543210"));
+                CHECK(txt_contains(pkt + off, rdlen, "url=https://omarchy.tail1234.ts.net:7443"));
+                CHECK(!txt_has_key(pkt + off, rdlen, "host="));
+                CHECK(!txt_has_key(pkt + off, rdlen, "port="));
+                CHECK(!txt_has_key(pkt + off, rdlen, "scheme="));
+            }
+            off += rdlen;
+        }
+        CHECK(saw_ts_id_txt);
+    }
+
+    tr_mdns_t *dual_mdns = tr_mdns_start(&dual_cfg);
+    CHECK(dual_mdns != NULL);
+    CHECK(tr_mdns_matches(dual_mdns, &dual_cfg));
+    CHECK(!tr_mdns_matches(dual_mdns, &ts_id_cfg));
+    tr_mdns_stop(dual_mdns);
+
     printf("test_mdns: ALL PASSED\n");
     return 0;
 }

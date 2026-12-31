@@ -1,5 +1,6 @@
 #include "I18n.h"
 #include "InstallerInternal.h"
+#include "ProtectedFs.h"
 #include "SetupError.h"
 #include "updater/Updater.h"
 #include "WinFs.h"
@@ -355,6 +356,14 @@ void layoutControls() {
     InvalidateRect(gWnd, nullptr, TRUE);
 }
 
+bool checkRemoteUnlockFolder() {
+    if (tv::fs::isTrustedServiceParentPath(gInstallDir)) return true;
+    gOptRemoteUnlock = false;
+    InvalidateRect(gRemoteBtn, nullptr, FALSE);
+    MessageBoxW(gWnd, T(i18n::Key::InstRemoteUnlockFolder).c_str(), L"TailRemote Setup", MB_OK | MB_ICONWARNING);
+    return false;
+}
+
 void pickInstallFolder() {
     ComPtr<IFileOpenDialog> dlg;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) return;
@@ -377,6 +386,7 @@ void pickInstallFolder() {
                 }
                 gInstallDir = chosen;
                 InvalidateRect(gWnd, nullptr, FALSE);
+                if (gOptRemoteUnlock) checkRemoteUnlockFolder();
             }
         }
     }
@@ -398,6 +408,7 @@ bool isUserHostRunning() {
 
 void startWork() {
     if (gState == State::Working) return;
+    if (gMode == Mode::Install && gOptRemoteUnlock && !checkRemoteUnlockFolder()) return;
     gState = State::Working;
     gErrorMsg.clear();
     gWasUserHostRunning = (gMode == Mode::Install) && isUserHostRunning();
@@ -641,6 +652,7 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             return 0;
         }
         if (id == IdRemoteUnlock && gState == State::Ready) {
+            if (!gOptRemoteUnlock && !checkRemoteUnlockFolder()) return 0;
             gOptRemoteUnlock = !gOptRemoteUnlock;
             InvalidateRect(gRemoteBtn, nullptr, FALSE);
             return 0;

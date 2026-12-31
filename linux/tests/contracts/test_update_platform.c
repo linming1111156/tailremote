@@ -183,12 +183,15 @@ static void test_terminal_launch_fallthrough(void) {
     char *saved_path = orig_path ? strdup(orig_path) : NULL;
     PCHECK(setenv("PATH", tmpdir, 1) == 0);
 
-    PCHECK(!tr_update_launch_terminal_for_platform("2.2.0", NULL, NULL, "linux-arch-x86_64"));
+    const char *sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    PCHECK(!tr_update_launch_terminal_for_platform("2.2.0", NULL, sha, "linux-arch-x86_64"));
 
     char foot_script[384];
     snprintf(foot_script, sizeof(foot_script), "#!/bin/sh\n: > '%s'\nexit 0\n", marker_path);
     write_file_mode(foot_path, foot_script, 0755);
-    PCHECK(tr_update_launch_terminal_for_platform("2.2.0", NULL, NULL, "linux-arch-x86_64"));
+    PCHECK(!tr_update_launch_terminal_for_platform("2.2.0", NULL, NULL, "linux-arch-x86_64"));
+    PCHECK(access(marker_path, F_OK) != 0);
+    PCHECK(tr_update_launch_terminal_for_platform("2.2.0", NULL, sha, "linux-arch-x86_64"));
     bool launched = false;
     struct timespec nap = { 0, 10 * 1000 * 1000L };
     for (int i = 0; i < 100; ++i) {

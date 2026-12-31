@@ -3,6 +3,7 @@ import IOKit
 
 @MainActor
 final class HostController {
+    static var localDeviceID: String? { SettingsStore.localDeviceID }
     static let localDeviceType: String = {
         let battery = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         if battery != IO_OBJECT_NULL {
@@ -16,7 +17,10 @@ final class HostController {
     let dropProbe = DropTargetProbe()
     var nativeFileDrag = NativeFileDrag()
 
-    init(displays: PlatformDisplays? = nil) {
+    let directDenyList: DirectDenyList
+
+    init(displays: PlatformDisplays? = nil, directDenyList: DirectDenyList = .process) {
+        self.directDenyList = directDenyList
         self.displays = displays ?? PlatformDisplays()
     }
     lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID) async -> Bool = { [weak self] normX, normY, displayID in
@@ -25,6 +29,27 @@ final class HostController {
     }
     var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
+    private(set) var retainsRemoteOrigin = false
+
+    func applyTailnetResult(_ result: Result<TSAccess, Error>, server: HostHTTPServer) async {
+        switch result {
+        case .success(let access):
+            await server.setRemoteURL(access.url)
+            retainsRemoteOrigin = true
+            self.access = access
+            networkError = access.online ? nil : TSAccess.AccessError.reconnecting.errorDescription
+        case .failure(let error):
+            if TSAccess.preservesRemoteOriginOnError(error) {
+                await server.markRemoteUnavailable()
+            } else {
+                await server.setRemoteURL(nil)
+                retainsRemoteOrigin = false
+            }
+            access = nil
+            networkError = error.localizedDescription
+        }
+    }
+
     var peersDiscoverer: (@Sendable ([TSAccess.Node], Bool) async throws -> [[String: Any]])?
     var networkError: String?
     var displayError: String?
@@ -32,6 +57,7 @@ final class HostController {
     private var directListening = false
     var directError: String?
     var onDirectConfigChanged: ((DirectNetworkConfig, @escaping @MainActor (Error?) -> Void) -> Void)?
+    var onDirectEnabledChanged: ((Bool) -> Void)?
     private var directUpdating = false
     private var directWaiters: [@MainActor () -> Void] = []
     var restoreTask: Task<Void, Never>?
@@ -95,7 +121,7 @@ final class HostController {
             }
             next.port = port
         }
-        if rotateToken || (next.enabled && next.token.isEmpty) {
+        if rotateToken || (next.enabled && !DirectNetworkConfig.isShortToken(next.token)) {
             next.token = DirectNetworkConfig.generateToken()
         }
         return next
@@ -161,9 +187,13 @@ final class HostController {
                 if !next.enabled || next.token != self.directConfig.token {
                     self.media.endDirectViewers()
                 }
+                let wasEnabled = self.directConfig.enabled
                 self.directListening = next.enabled
                 self.directConfig = next
                 self.directError = nil
+                if next.enabled != wasEnabled {
+                    self.onDirectEnabledChanged?(next.enabled)
+                }
                 self.finishDirectUpdate()
                 completion(.success(next))
             } catch {
@@ -223,6 +253,11 @@ final class HostController {
     }
 
     func handle(_ req: HostRequest) async -> HostResponse {
+        if req.direct {
+            guard let clientIP = Self.normalizeClientIP(req.clientIP), !directDenyList.contains(clientIP) else {
+                return .error("Direct access denied.", status: 403)
+            }
+        }
         do {
             if let syncPayload = try handleSyncRoute(req) {
                 return try .json(syncPayload)

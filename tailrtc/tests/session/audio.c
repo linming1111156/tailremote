@@ -16,6 +16,56 @@ static void make_padded_opus(uint8_t *packet, size_t size)
     packet[pos] = 0xfeu;
 }
 
+static void send_audio_rr(tailrtc_t *rtc, peer_udp_ctx_t *peer, tailrtc_srtp_t *srtp,
+                          uint32_t ssrc, uint8_t loss)
+{
+    uint8_t rr[64] = {0x81, 201, 0, 7, 0, 0, 0, 1};
+    tailrtc_wr_be32(rr + 8, ssrc);
+    rr[12] = loss;
+    int len = 32;
+    tailrtc_stats_t stats;
+    tailrtc_get_stats(rtc, &stats);
+    uint64_t count = stats.rtcp_rr_received;
+    CHECK(tailrtc_srtp_protect_rtcp(srtp, rr, &len, sizeof(rr)) == 0);
+    CHECK(peer_dtls_send(peer, rr, len) == len);
+    uint64_t deadline = tailrtc_now_ms() + 1000;
+    do {
+        test_usleep(1000);
+        tailrtc_get_stats(rtc, &stats);
+    } while (stats.rtcp_rr_received == count && tailrtc_now_ms() < deadline);
+    CHECK(stats.rtcp_rr_received == count + 1);
+}
+
+static uint32_t check_audio_packet(tailrtc_t *rtc, peer_udp_ctx_t *peer, tailrtc_srtp_t *srtp,
+                                   uint32_t ts, size_t size, size_t redundant, unsigned offset)
+{
+    uint8_t data[1200], rx[2048];
+    make_padded_opus(data, size);
+    CHECK(tailrtc_send_audio_packet(rtc, data, size, ts) == 0);
+    uint64_t deadline = tailrtc_now_ms() + 1000;
+    while (tailrtc_now_ms() < deadline) {
+        if (!test_poll_read(peer->sock, 10)) continue;
+        int n = (int)tailrtc_recvfrom(peer->sock, rx, sizeof(rx), 0, NULL, NULL);
+        if (n <= 0 || tailrtc_demux_packet(rx, n) != TAILRTC_PKT_RTP) continue;
+        CHECK(n <= (redundant ? 1200 : 1240));
+        CHECK(tailrtc_srtp_unprotect_rtp(srtp, rx, &n) == 0);
+        CHECK(tailrtc_rd_be32(rx + 4) == ts);
+        CHECK(rx[1] == (redundant ? 63 : 111));
+        CHECK(n == (int)(12 + size + (redundant ? 5 + redundant : 0)));
+        CHECK(memcmp(rx + n - size, data, size) == 0);
+        if (redundant) {
+            CHECK(rx[12] == (0x80 | 111) && rx[16] == 111);
+            CHECK((tailrtc_rd_be16(rx + 13) >> 2) == offset);
+            CHECK((tailrtc_rd_be16(rx + 14) & 1023) == redundant);
+            make_padded_opus(data, redundant);
+            CHECK(memcmp(rx + 17, data, redundant) == 0);
+        }
+        return tailrtc_rd_be32(rx + 8);
+    }
+    CHECK(0);
+    return 0;
+}
+
 typedef struct peer_sctp_ctx_s {
     tailrtc_dtls_t *dtls;
     int msg_count;
@@ -44,6 +94,27 @@ static void peer_sctp_msg_cb(void *vctx, uint16_t stream_id, uint32_t ppid,
     p->msg_count++;
 }
 
+static void on_audio_message(void *ud, const uint8_t *data, size_t len)
+{
+    session_cb_state_t *state = ud;
+    tailrtc_t *rtc = atomic_load(&state->rtc_handle);
+    if (len == 3 && memcmp(data, "gap", 3) == 0) rtc->last_audio_send_us -= 400000u;
+    if (len == 6 && memcmp(data, "expire", 6) == 0) rtc->red_until_us = tailrtc_now_us();
+    on_dc_msg_session_cb(ud, data, len);
+}
+
+static void advance_audio_time(tailrtc_sctp_t *peer, session_cb_state_t *state, const char *message)
+{
+    int count = atomic_load(&state->dc_msg_count);
+    CHECK(tailrtc_sctp_enqueue_text(peer, message, strlen(message)) == 0);
+    uint64_t deadline = tailrtc_now_ms() + 1000;
+    while (atomic_load(&state->dc_msg_count) == count && tailrtc_now_ms() < deadline) {
+        tailrtc_sctp_tick(peer, tailrtc_now_ms());
+        test_usleep(1000);
+    }
+    CHECK(atomic_load(&state->dc_msg_count) == count + 1);
+}
+
 void run_m3_audio_renegotiation_and_dc_scenario(void)
 {
     session_cb_state_t cb_state;
@@ -62,12 +133,13 @@ void run_m3_audio_renegotiation_and_dc_scenario(void)
     cfg.on_connected = on_connected_cb;
     cfg.on_disconnected = on_disconnected_cb;
     cfg.on_datachannel_open = on_dc_open_session_cb;
-    cfg.on_datachannel_message = on_dc_msg_session_cb;
+    cfg.on_datachannel_message = on_audio_message;
     cfg.max_bitrate_bps = 10000000u;
     cfg.mtu = 1200u;
 
     tailrtc_t *rtc = tailrtc_create(&cfg);
     CHECK(rtc != NULL);
+    atomic_store(&cb_state.rtc_handle, rtc);
 
     uint16_t server_port = tailrtc_local_port(rtc);
     CHECK(server_port > 0);
@@ -242,19 +314,22 @@ void run_m3_audio_renegotiation_and_dc_scenario(void)
         "a=mid:1\r\n"
         "a=sctp-port:5000\r\n"
         "a=max-message-size:262144\r\n"
-        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111 63\r\n"
         "c=IN IP4 127.0.0.1\r\n"
         "a=mid:2\r\n"
         "a=recvonly\r\n"
         "a=rtcp-mux\r\n"
+        "a=fmtp:63 111/111\r\n"
+        "a=rtpmap:63 red/48000/2\r\n"
         "a=rtpmap:111 opus/48000/2\r\n"
         "a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r\n",
         (unsigned)peer_port, peer_ufrag, peer_pwd, peer_fp);
     CHECK(olen > 0 && (size_t)olen < sizeof(audio_offer_sdp));
 
     CHECK(tailrtc_renegotiate_offer(rtc, audio_offer_sdp, host_ips, 1, answer_sdp, sizeof(answer_sdp)) == 0);
-    CHECK(strstr(answer_sdp, "m=audio ") != NULL);
-    CHECK(strstr(answer_sdp, "UDP/TLS/RTP/SAVPF 111") != NULL);
+    CHECK(strstr(answer_sdp, "SAVPF 111 63\r\n") != NULL);
+    CHECK(strstr(answer_sdp, "a=rtpmap:63 red/48000/2\r\n") != NULL);
+    CHECK(strstr(answer_sdp, "a=fmtp:63 111/111\r\n") != NULL);
     CHECK(strstr(answer_sdp, "a=rtpmap:111 opus/48000/2") != NULL);
 
     tailrtc_get_stats(rtc, &st);
@@ -308,29 +383,95 @@ void run_m3_audio_renegotiation_and_dc_scenario(void)
     CHECK(tailrtc_send_audio_packet(rtc, large_opus, 1201u, 2880u) == -1);
     CHECK(tailrtc_send_audio_packet(rtc, large_opus, 0u, 2880u) == -1);
     for (size_t i = 0; i < sizeof(large_sizes) / sizeof(large_sizes[0]); ++i) {
-        make_padded_opus(large_opus, large_sizes[i]);
         uint32_t timestamp = (uint32_t)(i + 3u) * 960u;
-        CHECK(tailrtc_send_audio_packet(rtc, large_opus, large_sizes[i], timestamp) == 0);
-        uint64_t limit = tailrtc_now_ms() + 1000u;
-        int received = 0;
-        while (!received && tailrtc_now_ms() < limit) {
-            if (!test_poll_read(peer_sock, 10)) continue;
-            uint8_t rx[2048];
-            ssize_t n = tailrtc_recvfrom(peer_sock, rx, sizeof(rx), 0, NULL, NULL);
-            if (n <= 0 || tailrtc_demux_packet(rx, (size_t)n) != TAILRTC_PKT_RTP) continue;
-            CHECK(n <= 1240);
-            int rlen = (int)n;
-            CHECK(tailrtc_srtp_unprotect_rtp(peer_srtp, rx, &rlen) == 0);
-            CHECK(rlen == (int)(12u + large_sizes[i]));
-            uint32_t ts = ((uint32_t)rx[4] << 24) | ((uint32_t)rx[5] << 16) |
-                          ((uint32_t)rx[6] << 8) | (uint32_t)rx[7];
-            CHECK(ts == timestamp);
-            CHECK(memcmp(rx + 12u, large_opus, large_sizes[i]) == 0);
-            received = 1;
-        }
-        CHECK(received);
+        check_audio_packet(rtc, &pctx, peer_srtp, timestamp, large_sizes[i], 0, 0);
     }
     printf("audio payload contract: 482,640,1024,1200 accepted; 1201 rejected; wire <=1240\n");
+
+    uint32_t ssrc = check_audio_packet(rtc, &pctx, peer_srtp, 6720, 40, 0, 0);
+    uint64_t before_loss = tailrtc_now_us();
+    send_audio_rr(rtc, &pctx, peer_srtp, ssrc, 1);
+    uint64_t red_until = rtc->red_until_us;
+    CHECK(red_until >= before_loss + 8000000u && red_until <= tailrtc_now_us() + 8000000u);
+    check_audio_packet(rtc, &pctx, peer_srtp, 7680, 1023, 40, 960);
+    send_audio_rr(rtc, &pctx, peer_srtp, ssrc, 0);
+    CHECK(rtc->red_until_us == red_until);
+    check_audio_packet(rtc, &pctx, peer_srtp, 24063, 148, 1023, 16383);
+    check_audio_packet(rtc, &pctx, peer_srtp, 40447, 1024, 0, 0);
+    check_audio_packet(rtc, &pctx, peer_srtp, 41407, 32, 0, 0);
+    check_audio_packet(rtc, &pctx, peer_srtp, 42367, 600, 32, 960);
+    check_audio_packet(rtc, &pctx, peer_srtp, 43327, 574, 0, 0);
+    check_audio_packet(rtc, &pctx, peer_srtp, UINT32_MAX - 479, 40, 0, 0);
+    check_audio_packet(rtc, &pctx, peer_srtp, 480, 32, 40, 960);
+    advance_audio_time(peer_sctp, &cb_state, "gap");
+    check_audio_packet(rtc, &pctx, peer_srtp, 720, 40, 0, 0);
+    check_audio_packet(rtc, &pctx, peer_srtp, 960, 32, 40, 240);
+    advance_audio_time(peer_sctp, &cb_state, "expire");
+    check_audio_packet(rtc, &pctx, peer_srtp, 1440, 40, 0, 0);
+    check_audio_packet(rtc, &pctx, peer_srtp, 2400, 32, 0, 0);
+
+    char *pair = strstr(audio_offer_sdp, "111/111");
+    CHECK(pair != NULL);
+    memcpy(pair, "111/112", 7);
+    CHECK(tailrtc_renegotiate_offer(rtc, audio_offer_sdp, host_ips, 1, answer_sdp, sizeof(answer_sdp)) == 0);
+    CHECK(strstr(answer_sdp, "red/48000/2") == NULL);
+    send_audio_rr(rtc, &pctx, peer_srtp, ssrc, 8);
+    check_audio_packet(rtc, &pctx, peer_srtp, 3360, 40, 0, 0);
+    check_audio_packet(rtc, &pctx, peer_srtp, 4320, 32, 0, 0);
+
+    static uint8_t idr[560000];
+    tailrtc_wr_be32(idr, sizeof(idr) - 4u);
+    idr[4] = 0x65;
+    tailrtc_video_frame_t frame = {0};
+    frame.codec = TAILRTC_CODEC_H264;
+    frame.is_avcc = 1;
+    frame.data = idr;
+    frame.len = sizeof(idr);
+    frame.rtp_timestamp_90khz = 90000u;
+    frame.is_keyframe = 1;
+    uint64_t start_us = tailrtc_now_us();
+    uint32_t audio_sent = 7u;
+    CHECK(tailrtc_send_audio_packet(rtc, opus_frame, sizeof(opus_frame), audio_sent * 960u) == 0);
+    int fragments = tailrtc_send_video_frame_ex(rtc, &frame);
+    CHECK(fragments > 450);
+    int video_received = 0, audio_at = -1;
+    int last_audio_at = 0, peak_burst = 0, pending = 1;
+    deadline = tailrtc_now_ms() + 2000u;
+    while (tailrtc_now_ms() < deadline) {
+        if (!test_poll_read(peer_sock, 10)) continue;
+        uint8_t rx[2048];
+        ssize_t n = tailrtc_recvfrom(peer_sock, rx, sizeof(rx), 0, NULL, NULL);
+        if (n <= 0 || tailrtc_demux_packet(rx, (size_t)n) != TAILRTC_PKT_RTP) continue;
+        int len = (int)n;
+        CHECK(tailrtc_srtp_unprotect_rtp(peer_srtp, rx, &len) == 0);
+        if ((rx[1] & 127u) == 111u) {
+            CHECK(pending && tailrtc_rd_be32(rx + 4) == audio_sent * 960u);
+            if (audio_at < 0) audio_at = video_received;
+            last_audio_at = video_received;
+            pending = 0;
+            if (video_received == fragments) break;
+            continue;
+        }
+        CHECK((rx[1] & 127u) == 104u);
+        video_received++;
+        int burst = video_received - last_audio_at;
+        if (burst > peak_burst) peak_burst = burst;
+        if (rx[1] & 128u) {
+            CHECK(video_received == fragments);
+            if (!pending) break;
+        } else if (!pending) {
+            audio_sent++;
+            CHECK(tailrtc_send_audio_packet(rtc, opus_frame, sizeof(opus_frame), audio_sent * 960u) == 0);
+            pending = 1;
+        }
+    }
+    CHECK(video_received == fragments && !pending);
+    uint64_t elapsed_us = tailrtc_now_us() - start_us;
+    printf("Startup IDR: %llu us, audio after %d/%d, longest video run %d packets\n",
+           (unsigned long long)elapsed_us, audio_at, fragments, peak_burst);
+    CHECK(audio_at >= 0 && audio_at <= 16);
+    CHECK(peak_burst <= 30);
+    CHECK(elapsed_us <= 35000u);
 
     /* Part C: Renegotiate offer to DISABLE audio (a=inactive audio m-section) -> verify audio_enabled clears & packets drop */
     char inactive_audio_offer[2560];
@@ -348,11 +489,12 @@ void run_m3_audio_renegotiation_and_dc_scenario(void)
     tailrtc_get_stats(rtc, &st);
     CHECK(st.audio_enabled == 0);
     CHECK(st.audio_stereo == 0);
+    uint64_t sent_before_disable = st.audio_packets_sent;
 
     CHECK(tailrtc_send_audio_packet(rtc, opus_frame, sizeof(opus_frame), 2880u) == 0);
     test_usleep(30000);
     tailrtc_get_stats(rtc, &st);
-    CHECK(st.audio_packets_sent == 6u);
+    CHECK(st.audio_packets_sent == sent_before_disable);
 
     tailrtc_sctp_destroy(peer_sctp);
     tailrtc_destroy(rtc);

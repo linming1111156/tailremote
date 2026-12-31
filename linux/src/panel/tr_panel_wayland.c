@@ -1,4 +1,5 @@
 #include "tr_panel_internal.h"
+#include "tray/tr_panel_tray.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -210,6 +211,7 @@ typedef struct {
     tr_wl_panel_t *panel;
     uint16_t host_port;
     bool fuzz_mode;
+    bool check_update;
 } tr_refresh_job_t;
 
 static void *refresh_worker_main(void *arg) {
@@ -218,7 +220,7 @@ static void *refresh_worker_main(void *arg) {
 
     tr_panel_state_t *snap = (tr_panel_state_t *)calloc(1, sizeof(*snap));
     if (snap) {
-        tr_panel_refresh_live_state(snap, job->host_port, job->fuzz_mode);
+        tr_panel_refresh_live_state(snap, job->host_port, job->fuzz_mode, job->check_update);
     }
 
     if (p->refresh_mu_init) {
@@ -260,6 +262,8 @@ void tr_panel_start_refresh_async(tr_wl_panel_t *p) {
     job->panel = p;
     job->host_port = p->cfg.host_port;
     job->fuzz_mode = (p->cfg.fuzz_steps > 0);
+    job->check_update = p->refresh_check_update;
+    p->refresh_check_update = false;
     p->refresh_start_gen = p->refresh_gen;
 
     pthread_mutex_lock(&p->refresh_mu);
@@ -438,6 +442,7 @@ void tr_panel_wayland_disconnect(tr_wl_panel_t *p) {
     }
     p->output_count = 0;
     if (p->decoration_mgr) { zxdg_decoration_manager_v1_destroy(p->decoration_mgr); p->decoration_mgr = NULL; }
+    tr_panel_activation_disconnect(p);
     tr_panel_fractional_disconnect(p);
     if (p->wm_base) { xdg_wm_base_destroy(p->wm_base); p->wm_base = NULL; }
     if (p->shm) { wl_shm_destroy(p->shm); p->shm = NULL; }
@@ -464,13 +469,21 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     p.wd_current = -1;
     p.wd_theme = -1;
 
+    bool activated_existing = false;
+    tr_panel_tray_init_panel(&p, &activated_existing);
+    if (activated_existing) {
+        return 0;
+    }
+
     if (!tr_panel_gfx_load(&p.gfx)) {
         fprintf(stderr, "TailRemote Hub UI requires libcairo.so.2 (install cairo + pango).\n");
+        tr_panel_tray_cleanup_panel(&p);
         return 1;
     }
 
     if (!tr_panel_wayland_connect(&p)) {
         if (!p.display) {
+            tr_panel_tray_cleanup_panel(&p);
             tr_panel_gfx_unload(&p.gfx);
             return 1;
         }
@@ -501,7 +514,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
         p.next_probe_ms = tr_panel_monotonic_ms();
     }
     if (p.cfg.fuzz_steps > 0) {
-        tr_panel_refresh_live_state(&p.state, p.cfg.host_port, true);
+        tr_panel_refresh_live_state(&p.state, p.cfg.host_port, true, false);
     } else {
         tr_panel_init_state_defaults(&p.state);
     }
@@ -510,6 +523,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     tr_panel_compute_layout(&p.gfx, p.width, p.height, &p.state, &p.layout);
     p.last_refresh_ms = tr_panel_monotonic_ms();
     if (p.cfg.fuzz_steps == 0) {
+        p.refresh_check_update = true;
         tr_panel_start_refresh_async(&p);
     }
     tr_panel_theme_watch_init(&p);
@@ -523,6 +537,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     if (!tr_panel_wayland_create_window(&p)) {
         goto cleanup;
     }
+    tr_panel_apply_activation_token(&p);
 
     g_panel_stop = 0;
     struct sigaction sa;
@@ -536,9 +551,13 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     int fuzz_done = 0;
     int fuzz_frames = 0;
     const char *trace_env = getenv("TAILREMOTE_PANEL_TRACE_MAPPED");
-    bool trace_mapped = (trace_env && trace_env[0] != '\0');
+    p.trace_mapped = (trace_env && trace_env[0] != '\0');
 
     while (p.running && !g_panel_stop) {
+        if (p.tray) {
+            tr_panel_tray_process(p.tray);
+            if (!p.running) break;
+        }
         if (p.cfg.fuzz_steps > 0 && p.configured && !p.dirty) {
             if (fuzz_done >= p.cfg.fuzz_steps) {
                 if (wl_display_roundtrip(p.display) < 0 || wl_display_get_error(p.display) != 0) {
@@ -559,10 +578,10 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
 
         /* Expire copied / toast / peer transient feedback cleanly */
         bool any_active_timer = false;
-        if (p.next_peer_age_sec > 0 && (int64_t)time(NULL) >= p.next_peer_age_sec) {
+        if (!p.hidden && p.next_peer_age_sec > 0 && (int64_t)time(NULL) >= p.next_peer_age_sec) {
             p.dirty = true;
         }
-        if (p.state.copied_until_ms > 0) {
+        if (!p.hidden && p.state.copied_until_ms > 0) {
             if (now >= p.state.copied_until_ms) {
                 p.state.copied_until_ms = 0;
                 p.dirty = true;
@@ -601,7 +620,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
                 if (now >= peer->waking_until_ms) {
                     peer->waking_until_ms = 0;
                     snprintf(peer->wake_feedback, sizeof(peer->wake_feedback), "%s",
-                             peer->pending_wake_feedback[0] ? peer->pending_wake_feedback : "Wake signal sent");
+                             peer->pending_wake_feedback[0] ? peer->pending_wake_feedback : "Waking up...");
                     peer->wake_feedback_is_err = peer->pending_wake_is_err;
                     peer->wake_feedback_until_ms = now + 4000;
                     p.dirty = true;
@@ -638,16 +657,16 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
 
         /* Harvest async peer probe results & kick periodic discovery */
         tr_panel_poll_peer_probe_result(&p);
-        if (p.cfg.fuzz_steps == 0 && p.configured && !p.probe_thread_active &&
+        if (!p.hidden && p.cfg.fuzz_steps == 0 && p.configured && !p.probe_thread_active &&
             p.next_probe_ms > 0 && now >= p.next_probe_ms) {
             tr_panel_start_peer_probe_async(&p);
         }
 
         /* Harvest async live-state refresh & kick periodic refresh every 4s */
         tr_panel_poll_refresh_result(&p);
-        if (now - p.last_refresh_ms >= 4000) {
+        if (!p.hidden && now - p.last_refresh_ms >= 4000) {
             if (p.cfg.fuzz_steps > 0) {
-                tr_panel_refresh_live_state(&p.state, p.cfg.host_port, true);
+                tr_panel_refresh_live_state(&p.state, p.cfg.host_port, true, false);
                 tr_panel_relayout(&p);
             } else if (!p.refresh_thread_active) {
                 tr_panel_start_refresh_async(&p);
@@ -655,19 +674,19 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
             p.last_refresh_ms = now;
         }
 
-        if (p.dirty && p.configured && !p.suspended &&
+        if (!p.hidden && p.dirty && p.configured && !p.suspended &&
             (p.cfg.fuzz_steps > 0 || !p.frame_cb)) {
             draw_and_commit(&p);
             if (!p.dirty) {
                 fuzz_frames++;
-                if (trace_mapped) {
+                if (p.trace_mapped && !p.mapped_traced) {
                     if (wl_display_roundtrip(p.display) < 0 || wl_display_get_error(p.display) != 0) {
                         p.running = false;
                         break;
                     }
                     printf("[panel] mapped\n");
                     fflush(stdout);
-                    trace_mapped = false;
+                    p.mapped_traced = true;
                 }
             }
         }
@@ -685,31 +704,35 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
             break;
         }
 
+        bool async_busy = p.probe_thread_active || p.wake_thread_active ||
+                          p.update_thread_active || p.refresh_thread_active;
         int timeout_ms = (p.cfg.fuzz_steps > 0 && p.configured) ? 5
                        : (any_clip_pending ? 20
-                       : (any_active_timer || p.probe_thread_active || p.wake_thread_active ||
-                          p.update_thread_active || p.refresh_thread_active ? 80 : 500));
+                       : (p.hidden ? (async_busy ? 80 : -1)
+                       : (any_active_timer || async_busy ? 80 : 500)));
 
-        struct pollfd pfds[3];
+        struct pollfd pfds[4];
         nfds_t nfds = 1;
-        int inotify_idx = -1;
-        int wake_idx = -1;
+        int inotify_idx = -1, wake_idx = -1, dbus_idx = -1;
         pfds[0].fd = wl_fd;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
         if (p.inotify_fd >= 0) {
             inotify_idx = (int)nfds;
-            pfds[nfds].fd = p.inotify_fd;
-            pfds[nfds].events = POLLIN;
-            pfds[nfds].revents = 0;
-            nfds++;
+            pfds[nfds++] = (struct pollfd){ .fd = p.inotify_fd, .events = POLLIN };
         }
         if (p.wake_evfd >= 0) {
             wake_idx = (int)nfds;
-            pfds[nfds].fd = p.wake_evfd;
-            pfds[nfds].events = POLLIN;
-            pfds[nfds].revents = 0;
-            nfds++;
+            pfds[nfds++] = (struct pollfd){ .fd = p.wake_evfd, .events = POLLIN };
+        }
+        int dbus_fd = -1, dbus_timeout = -1;
+        short dbus_ev = 0;
+        if (p.tray && tr_panel_tray_get_poll(p.tray, &dbus_fd, &dbus_ev, &dbus_timeout)) {
+            dbus_idx = (int)nfds;
+            pfds[nfds++] = (struct pollfd){ .fd = dbus_fd, .events = dbus_ev };
+            if (dbus_timeout >= 0 && (timeout_ms < 0 || dbus_timeout < timeout_ms)) {
+                timeout_ms = dbus_timeout;
+            }
         }
 
         int pr = poll(pfds, nfds, timeout_ms);
@@ -738,9 +761,13 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
             ssize_t rr = read(p.wake_evfd, &val, sizeof(val));
             (void)rr;
         }
+        if (dbus_idx >= 0 && (pfds[dbus_idx].revents != 0 || pr == 0)) {
+            tr_panel_tray_process(p.tray);
+        }
     }
 
 cleanup:
+    tr_panel_tray_cleanup_panel(&p);
     tr_panel_cleanup_pending_clips(&p);
     tr_panel_cleanup_refresh(&p);
     tr_panel_cleanup_autostart(&p);

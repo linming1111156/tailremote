@@ -13,6 +13,7 @@ void tr_proc_close_fds_from(int min_fd);
 
 /* Return true if cmd is an executable non-directory in PATH (or at its path if it contains '/'). */
 bool tr_proc_find_in_path(const char *cmd);
+bool tr_proc_resolve_in_path(const char *cmd, char *full, size_t cap);
 
 /*
  * Run argv[] directly (no shell) and capture stdout (plus stderr if merge_stderr).
@@ -28,6 +29,18 @@ int tr_proc_capture(const char *const *argv,
                     char **out_buf,
                     size_t *out_len,
                     int *out_exit_code);
+
+/*
+ * Run exec_path directly via execv() with explicit argv[] and capture output.
+ */
+int tr_proc_capture_exec(const char *exec_path,
+                         const char *const *argv,
+                         int timeout_ms,
+                         size_t max_bytes,
+                         bool merge_stderr,
+                         char **out_buf,
+                         size_t *out_len,
+                         int *out_exit_code);
 
 /* Same as tr_proc_capture, aborting and reaping the child if *stop_flag becomes true. */
 int tr_proc_capture_cancellable(const char *const *argv,

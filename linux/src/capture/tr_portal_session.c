@@ -44,29 +44,29 @@ bool tr_portal_token_path(char *out, size_t cap) {
     return n > 0 && (size_t)n < cap;
 }
 
-bool tr_portal_token_load(char *out, size_t cap) {
+static bool portal_token_load_ex(bool virtual_display, char *out, size_t cap, bool *clip_out) {
+    if (virtual_display) return tr_portal_virtual_token_load_ex(out, cap, clip_out);
     char path[PATH_MAX];
     if (!tr_portal_token_path(path, sizeof(path))) {
         if (out && cap > 0) out[0] = '\0';
+        if (clip_out) *clip_out = false;
         return false;
     }
-    return tr_portal_token_load_at(path, out, cap);
+    return tr_portal_token_load_at_ex(path, out, cap, clip_out);
 }
 
-bool tr_portal_token_save(const char *token) {
+static bool portal_token_save_ex(bool virtual_display, const char *token, bool clip_prompted) {
+    if (virtual_display) return tr_portal_virtual_token_save_ex(token, clip_prompted);
     char path[PATH_MAX];
-    if (!tr_portal_token_path(path, sizeof(path))) {
-        return false;
-    }
-    return tr_portal_token_save_at(path, token);
+    return tr_portal_token_path(path, sizeof(path)) &&
+           tr_portal_token_save_at_ex(path, token, clip_prompted);
 }
 
+bool tr_portal_token_load(char *out, size_t cap) { return portal_token_load_ex(false, out, cap, NULL); }
+bool tr_portal_token_save(const char *token) { return portal_token_save_ex(false, token, false); }
 void tr_portal_token_clear(void) {
     char path[PATH_MAX];
-    if (!tr_portal_token_path(path, sizeof(path))) {
-        return;
-    }
-    tr_portal_token_clear_at(path);
+    if (tr_portal_token_path(path, sizeof(path))) tr_portal_token_clear_at(path);
 }
 
 #ifdef TAILREMOTE_HAS_SDBUS
@@ -128,14 +128,16 @@ typedef struct {
     char restore_token[TR_PORTAL_TOKEN_MAX];
     tr_portal_stream_t *streams;
     size_t stream_count;
+    bool clipboard_enabled;
+    bool video_only;
 } portal_resp_t;
 
 static int on_portal_response(sd_bus_message *m, void *userdata, sd_bus_error *ret_err) {
     (void)ret_err;
     portal_resp_t *resp = (portal_resp_t *)userdata;
     uint32_t code = 2;
-    if (sd_bus_message_read(m, "u", &code) < 0) {
-        resp->response = 2;
+    if (sd_bus_message_read(m, "u", &code) <= 0) {
+        resp->response = UINT32_MAX;
         resp->done = true;
         return 0;
     }
@@ -153,6 +155,19 @@ static int on_portal_response(sd_bus_message *m, void *userdata, sd_bus_error *r
                 sd_bus_read_variant_str(m, resp->session_handle, sizeof(resp->session_handle));
             } else if (strcmp(key, "restore_token") == 0) {
                 sd_bus_read_variant_str(m, resp->restore_token, sizeof(resp->restore_token));
+            } else if (strcmp(key, "devices") == 0) {
+                uint32_t devices;
+                resp->video_only = sd_bus_message_read(m, "v", "u", &devices) > 0 && devices == 0;
+            } else if (strcmp(key, "clipboard_enabled") == 0) {
+                int enabled = 0;
+                if (sd_bus_message_enter_container(m, 'v', "b") > 0) {
+                    if (sd_bus_message_read(m, "b", &enabled) > 0) {
+                        resp->clipboard_enabled = (enabled != 0);
+                    }
+                    sd_bus_message_exit_container(m);
+                } else {
+                    sd_bus_message_skip(m, "v");
+                }
             } else if (strcmp(key, "streams") == 0) {
                 if (sd_bus_message_enter_container(m, 'v', "a(ua{sv})") > 0) {
                     tr_portal_parse_streams(m, &resp->streams, &resp->stream_count);
@@ -252,7 +267,8 @@ static bool portal_call_and_wait(sd_bus *bus, sd_bus_message *call,
     return ok;
 }
 
-static bool portal_step_create_session(sd_bus *bus, char *handle_out, size_t handle_cap, tr_portal_startup_t *startup) {
+static bool portal_step_create_session(sd_bus *bus, char *handle_out, size_t handle_cap,
+                                       bool *rejected, tr_portal_startup_t *startup) {
     char req_tok[64];
     char sess_tok[64];
     char req_path[256];
@@ -274,6 +290,7 @@ static bool portal_step_create_session(sd_bus *bus, char *handle_out, size_t han
     portal_resp_t resp;
     bool ok = portal_call_and_wait(bus, m, req_path, &resp, TR_PORTAL_STEP_TIMEOUT_MS, startup);
     sd_bus_message_unref(m);
+    *rejected = resp.done && resp.response == 2;
     if (!ok || resp.session_handle[0] == '\0') {
         return false;
     }
@@ -404,12 +421,14 @@ static int portal_step_open_pw_remote(sd_bus *bus, const char *session_handle) {
     return dup_fd;
 }
 
-static bool portal_name_has_owner(sd_bus *bus, const char *name) {
-    sd_bus_message *reply = NULL;
+bool tr_portal_name_has_owner(sd_bus *bus, const char *name, uint64_t timeout_us) {
+    sd_bus_message *call = NULL, *reply = NULL;
     int owned = 0;
-    int r = sd_bus_call_method(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                               "org.freedesktop.DBus", "NameHasOwner", NULL, &reply,
-                               "s", name);
+    int r = sd_bus_message_new_method_call(bus, &call, "org.freedesktop.DBus",
+        "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner");
+    if (r >= 0) r = sd_bus_message_append(call, "s", name);
+    if (r >= 0) r = sd_bus_call(bus, call, timeout_us, NULL, &reply);
+    sd_bus_message_unref(call);
     if (r >= 0) r = sd_bus_message_read(reply, "b", &owned);
     sd_bus_message_unref(reply);
     return r > 0 && owned;
@@ -424,6 +443,7 @@ static int on_portal_session_closed(sd_bus_message *m, void *userdata, sd_bus_er
     }
     atomic_store(&ps->open, false);
     ps->revoked = true;
+    tr_portal_clipboard_notify_closed(ps);
     if (ps->pw_fd >= 0) {
         close(ps->pw_fd);
         ps->pw_fd = -1;
@@ -459,58 +479,94 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
     }
 
     char saved_token[TR_PORTAL_TOKEN_MAX];
-    bool has_token = virtual_display
-        ? tr_portal_virtual_token_load(saved_token, sizeof(saved_token))
-        : tr_portal_token_load(saved_token, sizeof(saved_token));
+    bool token_has_clipboard_meta = false;
+    bool has_token = portal_token_load_ex(virtual_display, saved_token, sizeof(saved_token),
+                                          &token_has_clipboard_meta);
     uint32_t source_types = virtual_display ? TR_PORTAL_SRC_VIRTUAL : TR_PORTAL_SRC_MONITOR;
     char session_handle[256] = {0};
-    portal_resp_t start_resp;
-    memset(&start_resp, 0, sizeof(start_resp));
+    portal_resp_t start_resp = {0};
 
     bool ok = false;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        const char *tok = (attempt == 0 && has_token) ? saved_token : NULL;
+    bool clipboard_requested = false;
+    bool upgraded_legacy_token = false;
+    tr_portal_clip_early_t early = { .session_handle = session_handle };
+    sd_bus_slot *early_slot = NULL;
+    for (int attempt = 0; ; ++attempt) {
+        bool stale = false;
+        bool rejected = false;
+        bool submitted_token = false;
         session_handle[0] = '\0';
-
-        if (!portal_step_create_session(bus, session_handle, sizeof(session_handle), startup)) {
-            break;
+        clipboard_requested = false;
+        upgraded_legacy_token = false;
+        memset(&early.owner, 0, sizeof(early.owner));
+        if (early_slot) {
+            sd_bus_slot_unref(early_slot);
+            early_slot = NULL;
         }
-        if (portal_step_select_devices(bus, session_handle, tok, startup) &&
-            portal_step_select_sources(bus, session_handle, source_types, show_cursor, startup) &&
-            portal_step_start(bus, session_handle, &start_resp, startup)) {
-            ok = true;
-            break;
+        if (portal_step_create_session(bus, session_handle, sizeof(session_handle), &rejected, startup)) {
+            clipboard_requested = tr_portal_clipboard_request(bus, session_handle);
+            submitted_token = has_token && (!clipboard_requested || token_has_clipboard_meta);
+            upgraded_legacy_token = has_token && clipboard_requested && !token_has_clipboard_meta;
+            if (portal_step_select_devices(bus, session_handle, submitted_token ? saved_token : NULL, startup) &&
+                portal_step_select_sources(bus, session_handle, source_types, show_cursor, startup)) {
+                early_slot = clipboard_requested
+                    ? tr_portal_clipboard_watch_early(bus, &early)
+                    : NULL;
+                if (portal_step_start(bus, session_handle, &start_resp, startup)) {
+                    stale = submitted_token && start_resp.video_only;
+                    if (!stale) {
+                        ok = true;
+                        break;
+                    }
+                    free(start_resp.streams);
+                    start_resp = (portal_resp_t){0};
+                }
+                if (early_slot) {
+                    sd_bus_slot_unref(early_slot);
+                    early_slot = NULL;
+                }
+            }
+            rejected = start_resp.done && start_resp.response == 2;
+            (void)sd_bus_call_method(bus, TR_PORTAL_DEST, session_handle,
+                                     TR_PORTAL_IFACE_SESS, "Close", NULL, NULL, "");
         }
-        (void)sd_bus_call_method(bus, TR_PORTAL_DEST, session_handle,
-                                 TR_PORTAL_IFACE_SESS, "Close", NULL, NULL, "");
-        if (!tok || (startup && startup->cancel && atomic_load(startup->cancel))) {
-            break;
+        const atomic_bool *cancel = startup ? startup->cancel : NULL;
+        if (!stale && (attempt || (cancel && atomic_load(cancel)))) break;
+        if (rejected && tr_portal_wake_gnome(bus, cancel)) {
+            usleep(200000);
+            if (startup) startup->error[0] = '\0';
+            continue;
         }
+        if (!submitted_token) break;
         if (virtual_display) {
             tr_portal_virtual_token_clear();
         } else {
             tr_portal_token_clear();
         }
+        if (cancel && atomic_load(cancel)) break;
+        saved_token[0] = '\0';
         has_token = false;
+        token_has_clipboard_meta = false;
     }
 
     if (!ok) {
+        sd_bus_slot_unref(early_slot);
         sd_bus_unref(bus);
         return NULL;
     }
 
-    if (start_resp.restore_token[0]) {
-        if (virtual_display) {
-            (void)tr_portal_virtual_token_save(start_resp.restore_token);
-        } else {
-            (void)tr_portal_token_save(start_resp.restore_token);
-        }
+    if (!start_resp.video_only && start_resp.restore_token[0]) {
+        (void)portal_token_save_ex(virtual_display, start_resp.restore_token, clipboard_requested);
+    } else if (upgraded_legacy_token) {
+        if (virtual_display) tr_portal_virtual_token_clear();
+        else tr_portal_token_clear();
     }
 
     int pw_fd = -1;
     if (!virtual_display) {
         pw_fd = portal_step_open_pw_remote(bus, session_handle);
         if (pw_fd < 0) {
+            sd_bus_slot_unref(early_slot);
             free(start_resp.streams);
             (void)sd_bus_call_method(bus, TR_PORTAL_DEST, session_handle,
                                      TR_PORTAL_IFACE_SESS, "Close", NULL, NULL, "");
@@ -521,6 +577,7 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
 
     tr_portal_session_t *ps = (tr_portal_session_t *)calloc(1, sizeof(*ps));
     if (!ps) {
+        sd_bus_slot_unref(early_slot);
         free(start_resp.streams);
         if (pw_fd >= 0) {
             close(pw_fd);
@@ -537,8 +594,8 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
     pthread_mutex_init(&ps->monitor_join_mu, NULL);
     atomic_init(&ps->open, true);
     ps->is_virtual = virtual_display;
-    ps->uses_mutter = portal_name_has_owner(bus, "org.gnome.Mutter.RemoteDesktop");
-    ps->uses_kde = portal_name_has_owner(bus, "org.freedesktop.impl.portal.desktop.kde");
+    ps->uses_mutter = tr_portal_name_has_owner(bus, TR_MUTTER_REMOTE_DESKTOP, 0);
+    ps->uses_kde = tr_portal_name_has_owner(bus, "org.freedesktop.impl.portal.desktop.kde", 0);
     atomic_init(&ps->monitor_stop, false);
     ps->monitor_wake_fd = -1;
     snprintf(ps->session_handle, sizeof(ps->session_handle), "%s", session_handle);
@@ -557,6 +614,14 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
     (void)sd_bus_match_signal(ps->bus, &ps->closed_slot, TR_PORTAL_DEST,
                               ps->session_handle, TR_PORTAL_IFACE_SESS, "Closed",
                               on_portal_session_closed, ps);
+    bool clip_attached = false;
+    if (clipboard_requested && start_resp.clipboard_enabled) {
+        clip_attached = tr_portal_clipboard_attach(ps, &early.owner, &early_slot);
+    }
+    if (early_slot) {
+        sd_bus_slot_unref(early_slot);
+        early_slot = NULL;
+    }
     while (sd_bus_process(ps->bus, NULL) > 0) {
     }
     if (!atomic_load(&ps->open)) {
@@ -574,6 +639,9 @@ static tr_portal_session_t *portal_session_open_impl(bool show_cursor, bool virt
         (void)tr_portal_eis_open(ps);
     }
     tr_portal_monitor_start(ps);
+    if (clip_attached) {
+        (void)tr_portal_clipboard_activate(ps);
+    }
     return ps;
 #endif
 }
@@ -616,6 +684,7 @@ void tr_portal_session_close(tr_portal_session_t *ps) {
     }
     pthread_mutex_unlock(&ps->mu);
     tr_portal_monitor_stop(ps);
+    tr_portal_clipboard_close(ps);
 }
 
 void tr_portal_session_unref(tr_portal_session_t *ps) {
@@ -627,6 +696,7 @@ void tr_portal_session_unref(tr_portal_session_t *ps) {
     }
     tr_portal_session_close(ps);
     tr_portal_eis_close(ps);
+    tr_portal_clipboard_destroy(ps);
 #ifdef TAILREMOTE_HAS_SDBUS
     if (ps->closed_slot) {
         sd_bus_slot_unref(ps->closed_slot);

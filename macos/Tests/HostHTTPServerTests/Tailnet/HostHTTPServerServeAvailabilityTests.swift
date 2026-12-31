@@ -97,6 +97,36 @@ final class HostHTTPServerServeAvailabilityTests: XCTestCase {
         return headers
     }
 
+    @MainActor
+    func testDirectTabRecoveryWhileServeRetainsOrigin() async throws {
+        let host = HostController()
+        host.directConfig.enabled = true
+        let access = TSAccess(url: serveURL, addresses: ["100.64.0.10"], peers: [])
+        let restored = expectation(description: "Serve recovers automatically")
+        let recovery = TailnetRecoveryController(
+            fastRetryInterval: .zero,
+            shouldAutoRecover: { HubViewModel.shouldPoll(host: host, tab: .direct, hasPeers: false) },
+            sync: {
+                await host.applyTailnetResult(.success(access), server: self.server)
+                restored.fulfill()
+                return true
+            }
+        )
+        defer { recovery.stop() }
+        await host.applyTailnetResult(.success(access), server: server)
+        await host.applyTailnetResult(.failure(TSAccess.AccessError.reconnecting), server: server)
+        XCTAssertNil(host.access)
+        XCTAssertEqual(try send("/", headers: serveHeaders()).status, 503)
+        recovery.updateConnectionState(connected: false)
+        XCTAssertTrue(recovery.isRecovering)
+        await fulfillment(of: [restored], timeout: 2)
+        XCTAssertEqual(try send("/", headers: serveHeaders()).status, 200)
+        await host.applyTailnetResult(.failure(TSAccess.AccessError.notInstalled), server: server)
+        recovery.updateConnectionState(connected: false)
+        XCTAssertFalse(recovery.isRecovering)
+        XCTAssertEqual(try send("/", headers: serveHeaders()).status, 403)
+    }
+
     func testReadyTransientUnavailableAndRecoveryLifecycle() async throws {
         await server.setRemoteURL(serveURL)
 

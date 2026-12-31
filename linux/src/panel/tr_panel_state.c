@@ -1,5 +1,6 @@
 #include "tr_panel_state.h"
 #include "host/tr_update.h"
+#include "host/tr_host.h"
 #include "tr_capture.h"
 #include "tr_json.h"
 #include "tr_proc.h"
@@ -41,15 +42,6 @@ static void update_qr_cache(tr_panel_state_t *st) {
     }
 }
 
-static bool is_short_direct_token(const char *tok) {
-    static const char alphabet[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    if (!tok || strlen(tok) != 6) return false;
-    for (int i = 0; i < 6; ++i) {
-        if (!strchr(alphabet, tok[i])) return false;
-    }
-    return true;
-}
-
 void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
     if (st->direct_port == 0) st->direct_port = 7444;
 
@@ -63,17 +55,9 @@ void tr_panel_update_direct_url_and_qr(tr_panel_state_t *st) {
         st->direct_addr_index = 0;
     }
     const char *addr = st->direct_addrs[st->direct_addr_index];
-    char qr_target[300];
-    if (is_short_direct_token(st->direct_token)) {
-        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/t/%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
-        snprintf(qr_target, sizeof(qr_target), "HTTP://%s:%u/T/%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
-    } else {
-        snprintf(st->direct_url, sizeof(st->direct_url), "http://%s:%u/?token=%s",
-                 addr, (unsigned)st->direct_port, st->direct_token);
-        snprintf(qr_target, sizeof(qr_target), "%s", st->direct_url);
-    }
+    tr_host_format_direct_share_url(addr, st->direct_port, st->direct_token,
+                                    st->direct_url, sizeof(st->direct_url));
+    const char *qr_target = st->direct_url;
 
     if (st->direct_qr_valid && strcmp(st->direct_qr_url, qr_target) == 0) {
         return;
@@ -368,12 +352,13 @@ bool tr_panel_local_http_request(uint16_t port, const char *method, const char *
     return status > 0;
 }
 
-static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
+static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st, bool check_update) {
     char buf[32768];
     const char *body = NULL;
     size_t blen = 0;
     int status = 0;
-    if (!tr_panel_local_http_request(port, "GET", "/api/status", NULL, 350,
+    const char *path = check_update ? "/api/status?checkUpdate=1" : "/api/status";
+    if (!tr_panel_local_http_request(port, "GET", path, NULL, 350,
                                      buf, sizeof(buf), &body, &blen, &status) ||
         status != 200 || blen == 0) {
         return false;
@@ -542,7 +527,8 @@ void tr_panel_init_state_defaults(tr_panel_state_t *st) {
     }
 }
 
-void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool fuzz_mode) {
+void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool fuzz_mode,
+                                 bool check_update) {
     if (!st->version[0]) {
         snprintf(st->version, sizeof(st->version), "%s", TAILREMOTE_VERSION);
     }
@@ -556,8 +542,8 @@ void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool 
 
     st->host_running = false;
     uint16_t p1 = host_port ? host_port : 7442;
-    if (!fetch_local_status_port(p1, st) && p1 != TR_TS_DEFAULT_HTTPS_PORT) {
-        (void)fetch_local_status_port(TR_TS_DEFAULT_HTTPS_PORT, st);
+    if (!fetch_local_status_port(p1, st, check_update) && p1 != TR_TS_DEFAULT_HTTPS_PORT) {
+        (void)fetch_local_status_port(TR_TS_DEFAULT_HTTPS_PORT, st, check_update);
     }
 
     /* Refresh displays directly if host HTTP wasn't reachable */

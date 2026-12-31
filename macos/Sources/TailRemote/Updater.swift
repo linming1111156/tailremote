@@ -83,7 +83,6 @@ final class AppUpdater {
         return true
     }
 
-    private var periodicTimer: DispatchSourceTimer?
     private var lastCheckedAt: Date = .distantPast
     var operationID: UInt64 = 0
     var activeCancel: (() -> Void)?
@@ -108,17 +107,6 @@ final class AppUpdater {
     var availableRelease: UpdateRelease? {
         if case .available(let release) = state { return release }
         return nil
-    }
-
-    func startAutomaticChecks() {
-        guard periodicTimer == nil else { return }
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))
-        timer.setEventHandler { [weak self] in
-            self?.checkForUpdates(manual: false)
-        }
-        timer.resume()
-        periodicTimer = timer
     }
 
     func checkIfStale(minInterval: TimeInterval = 5 * 60) {

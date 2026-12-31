@@ -239,8 +239,20 @@ class HubActionControl: NSControl {
     var customAccessibilityValue: Any?
     var focusRingCornerRadius: CGFloat = 8
     var isPill = false
-    var pointingHandCursor = false
-    var tracksHover = false
+    var pointingHandCursor = false {
+        didSet {
+            if pointingHandCursor != oldValue {
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
+    var tracksHover = false {
+        didSet {
+            guard tracksHover != oldValue else { return }
+            stopObservingHover()
+            observeHover()
+        }
+    }
     var hoverFill: (color: NSColor, restAlpha: CGFloat, hoverAlpha: CGFloat)? {
         didSet { refreshAppearance() }
     }
@@ -251,6 +263,12 @@ class HubActionControl: NSControl {
 
     private(set) var isHovering = false
     private var hoverTrackingArea: NSTrackingArea?
+
+    override var isEnabled: Bool {
+        didSet {
+            if tracksHover, isEnabled != oldValue { refreshHoverTracking() }
+        }
+    }
 
     override var acceptsFirstResponder: Bool { isEnabled }
 
@@ -275,31 +293,91 @@ class HubActionControl: NSControl {
         }
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if tracksHover { stopObservingHover() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if tracksHover { observeHover() }
+    }
+
+    private func observeHover() {
+        if tracksHover, let window {
+            let center = NotificationCenter.default
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                center.addObserver(self, selector: #selector(hoverContextChanged), name: name, object: window)
+            }
+            if let clip = enclosingScrollView?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                center.addObserver(self, selector: #selector(hoverContextChanged),
+                                   name: NSView.boundsDidChangeNotification, object: clip)
+            }
+        }
+        refreshHoverTracking()
+    }
+
+    private func stopObservingHover() {
+        let center = NotificationCenter.default
+        if let window {
+            center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: window)
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+        }
+        center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+    }
+
+    @objc private func hoverContextChanged(_ notification: Notification) {
+        refreshHoverTracking()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard tracksHover else { return }
-        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
+        if tracksHover { refreshHoverTracking() }
+    }
+
+    private func refreshHoverTracking() {
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+            self.hoverTrackingArea = nil
+        }
+        let hoverRect = bounds.intersection(visibleRect)
+        syncHover(in: hoverRect)
+        guard tracksHover, window != nil, !hoverRect.isEmpty else { return }
+        var options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow]
+        if isHovering { options.insert(.assumeInside) }
+        let area = NSTrackingArea(rect: hoverRect, options: options, owner: self, userInfo: nil)
         addTrackingArea(area)
         hoverTrackingArea = area
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        guard tracksHover else { return }
-        if !isHovering {
-            isHovering = true
+    func syncHover() {
+        syncHover(in: bounds.intersection(visibleRect))
+    }
+
+    private func syncHover(in hoverRect: NSRect) {
+        let inside = tracksHover && isEnabled && !hoverRect.isEmpty && window.map {
+            $0.isKeyWindow && hoverRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil))
+        } == true
+        if isHovering != inside {
+            isHovering = inside
             refreshAppearance()
         }
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        if tracksHover { syncHover() }
+    }
+
     override func mouseExited(with event: NSEvent) {
         guard tracksHover else { return }
-        if isHovering {
+        if let area = event.trackingArea, area !== hoverTrackingArea {
+            syncHover()
+        } else if isHovering {
             isHovering = false
             refreshAppearance()
         }

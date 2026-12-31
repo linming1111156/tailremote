@@ -4,11 +4,17 @@
 
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <sys/types.h>
 #include "tailhttp/tailhttp.h"
 
+#ifndef TR_MAX_PROBED_FOLDERS
 #define TR_MAX_PROBED_FOLDERS   64
+#endif
+#ifndef TR_MAX_DOWNLOADS
+#define TR_MAX_DOWNLOADS        64
+#endif
 
 typedef struct {
     bool in_use;
@@ -27,16 +33,18 @@ struct tr_transfer {
     pthread_mutex_t clip_mu;
     pthread_cond_t clip_cv;
     pthread_t clip_thread;
+    atomic_bool clip_polling;
     bool monitor_started, monitor_stop, clip_seen;
-    uint64_t clip_wake, clip_revision;
+    uint64_t clip_wake, clip_revision, clip_owner_gen;
     uint8_t *clip_frame;
     size_t clip_frame_len;
     tr_clipboard_event_cb clip_cb;
     void *clip_ctx;
+    void (*clip_detach)(struct tr_transfer *t);
     uint8_t *clip_data;
     size_t clip_len;
     char clip_mime[128];
-    tr_download_t downloads[64];
+    tr_download_t downloads[TR_MAX_DOWNLOADS];
     size_t download_next;
     pthread_mutex_t mu;
     probed_folder_t probed[TR_MAX_PROBED_FOLDERS];
