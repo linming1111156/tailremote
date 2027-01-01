@@ -577,6 +577,7 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True, export_i18n_dir: str | N
 
     bundled_js = False
     removed_js: set[str] = set()
+    standalone_js_assets = {"wasm-plugin-worker.js"}
     app_js = os.path.join(web_dir, "app.js")
     if esbuild and os.path.isfile(app_js):
         bundle_bytes = _esbuild_bundle_app(esbuild, app_js)
@@ -589,7 +590,7 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True, export_i18n_dir: str | N
                     print(f"JS syntax check failed after bundle: {app_js}\n{res.stderr}", file=sys.stderr)
                     return 1
             for name in os.listdir(web_dir):
-                if name.endswith(".js") and name != "app.js":
+                if name.endswith(".js") and name != "app.js" and name not in standalone_js_assets:
                     os.remove(os.path.join(web_dir, name))
                     removed_js.add(name)
             bundled_js = True
@@ -600,7 +601,7 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True, export_i18n_dir: str | N
             ext = os.path.splitext(name)[1].lower()
             if ext not in (".js", ".css", ".html", ".json", ".webmanifest"):
                 continue
-            if bundled_js and ext == ".js":
+            if bundled_js and ext == ".js" and name not in standalone_js_assets:
                 continue
             with open(path, "rb") as f:
                 orig_bytes = f.read()

@@ -200,6 +200,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   const held = new Set();
   const wireHeld = new Set();
   const virtualHeld = new Set();
+  const virtualKeyReleaseListeners = new Set();
   const keyResolver = createKeyCodeResolver(held, {
     androidFallback: isAndroidTouch,
     getHostPlatform: () => getHost?.()?.platform || '',
@@ -868,6 +869,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     held.clear();
     wireHeld.clear();
     virtualHeld.clear();
+    for (const listener of virtualKeyReleaseListeners) {
+      try { listener(); } catch {}
+    }
     keyResolver.clear();
     physicalToWire.clear();
     metaChordKeys.clear();
@@ -938,6 +942,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     virtualKeyRepeat(code) {
       if (!code || !virtualHeld.has(code)) return false;
       return key('down', code, 0, true, true);
+    },
+    onVirtualKeysReleased(listener) {
+      if (typeof listener !== 'function') return () => {};
+      virtualKeyReleaseListeners.add(listener);
+      return () => virtualKeyReleaseListeners.delete(listener);
     },
     getVirtualRepeatTiming() {
       return { delayMs: Math.round(virtualRepeatDelayMs), intervalMs: Math.round(virtualRepeatIntervalMs) };

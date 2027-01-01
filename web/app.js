@@ -10,6 +10,7 @@ import { installMobileUI } from './mobile-ui.js';
 import { installToolbarPosition } from './toolbar-position.js';
 import { installPanels } from './panels.js';
 import { installGamepadOverlay } from './gamepad-overlay.js';
+import { installWasmPlugin } from './wasm-plugin.js';
 import { $, initOverlay } from './overlay.js';
 import { initSession } from './session.js';
 
@@ -809,6 +810,7 @@ function startViewer() {
     onBeforePaste: transfer.syncClipboardBeforePaste,
     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
   });
+  const wasmPlugin = installWasmPlugin({ video: $('screen'), getCurrent, input });
   gamepadOverlay = installGamepadOverlay({ stage, input, getPrefs, save });
   panels = installPanels({
     panel,
@@ -817,6 +819,7 @@ function startViewer() {
     touchViewer,
     input,
     gamepadOverlay,
+    wasmPlugin,
     getHost,
     setHost: (next) => {
       host = next;

@@ -39,6 +39,7 @@ export function installPanels({
   touchViewer,
   input,
   gamepadOverlay,
+  wasmPlugin,
   getHost,
   setHost,
   getDisplay,
@@ -155,6 +156,7 @@ export function installPanels({
     if (activeTrigger) activeTrigger.setAttribute('aria-expanded', 'false');
     disposeStream?.();
     disposeStream = null;
+    wasmPlugin?.releaseKeys?.();
     input.releaseAll();
     gamepadOverlay?.releaseAll?.();
     disposeModes();
@@ -538,6 +540,12 @@ export function installPanels({
     const trigger = $('gamepadSettingsButton');
     if (!openPanel(t('gamepad.title'), trigger, 'gamepad')) return;
     gamepadOverlay?.renderSettings(content);
+  };
+
+  $('wasmPluginButton').onclick = () => {
+    const trigger = $('wasmPluginButton');
+    if (!openPanel(t('plugin.title'), trigger, 'wasm-plugin')) return;
+    wasmPlugin?.render(content);
   };
 
   return { closePanel, openDisplayPanel, refreshUpdate, setDataSaver };

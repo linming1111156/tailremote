@@ -533,6 +533,7 @@ body.view-mode {
 #toolbar #pinBarButton,
 #toolbar #updateButton,
 #toolbar #recordingButton,
+#toolbar #wasmPluginButton,
 #toolbar #hotkeysButton,
 #toolbar #gamepadButton,
 #toolbar #gamepadSettingsButton {
@@ -1736,6 +1737,18 @@ dialog select:hover {
 }
 .displaySection { display: flex; flex-direction: column; gap: 2px; }
 .macroSection { margin: 12px 0 4px; padding: 11px 10px 8px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255,255,255,.035); }
+.wasmPluginSection { margin: 8px 0 2px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: rgba(255,255,255,.035); }
+.wasmPluginTitle { font-size: 13.5px; font-weight: 600; color: rgba(244,244,245,.94); }
+.wasmPluginSection .sub { margin: 5px 0 10px !important; }
+.wasmPluginFile { display: block; width: 100%; margin: 4px 0 6px; color: var(--faint); font: inherit; font-size: 11.5px; }
+.wasmPluginFile::file-selector-button { min-height: 30px; margin-right: 8px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 7px; background: rgba(255,255,255,.08); color: var(--ink); font: inherit; }
+.wasmPluginFileName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11.5px; }
+.wasmPluginActions { display: flex; gap: 8px; margin-top: 10px; }
+.wasmPluginActions .panelActionBtn { flex: 1 1 0; min-width: 0; margin: 0; }
+.wasmPluginStatus { min-height: 18px; margin-top: 9px; color: var(--faint); font-size: 11.5px; overflow-wrap: anywhere; }
+.wasmPluginStatus[data-tone='active'] { color: #86efac; }
+.wasmPluginStatus[data-tone='error'] { color: #fca5a5; }
+.wasmPluginPermissions { margin: 11px 0 0; padding-left: 18px; color: var(--faint); font-size: 11px; line-height: 1.55; }
 .macroTitle { font-size: 13.5px; font-weight: 600; color: rgba(244,244,245,.94); }
 .macroSection .sub { margin: 5px 0 7px !important; }
 .macroSection .field { padding: 3px 0; }
@@ -2003,7 +2016,7 @@ body:not(.touch-mode) .touch-only {
     display: none;
   }
   #toolbar .disp-item { padding: 0 10px; }
-  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton, #toolbar #recordingButton, #toolbar #hotkeysButton, #toolbar #gamepadButton, #toolbar #gamepadSettingsButton { width: 40px; min-width: 40px; padding: 0; }
+  #toolbar .disp-more, #toolbar #pinBarButton, #toolbar #updateButton, #toolbar #recordingButton, #toolbar #wasmPluginButton, #toolbar #hotkeysButton, #toolbar #gamepadButton, #toolbar #gamepadSettingsButton { width: 40px; min-width: 40px; padding: 0; }
   #revealBar {
     top: max(8px, env(safe-area-inset-top));
     width: 84px;
