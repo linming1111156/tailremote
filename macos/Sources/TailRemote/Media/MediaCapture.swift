@@ -391,7 +391,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     static func minimumFrameInterval(for fps: Int) -> CMTime {
         let clamped = max(1, fps)
-        return CMTime(value: 85, timescale: CMTimeScale(clamped * 100))
+        return CMTime(value: 96, timescale: CMTimeScale(clamped * 100))
     }
 
     static func fittedPixelSize(width: Int, height: Int, fps: Int, limits: CaptureLimits,

@@ -71,7 +71,7 @@ int main() {
     TailnetPeer viewerPeer;
     viewerPeer.id = "viewer-phone";
     viewerPeer.name = "Phone";
-    viewerPeer.dns = "phone.ts.net";
+    viewerPeer.dns = "127.0.0.1";
     viewerPeer.os = "iOS";
     viewerPeer.online = true;
     viewerPeer.ips = {"100.64.0.99"};
@@ -96,6 +96,8 @@ int main() {
 
     registerTailnetAuth(mainSrv, state);
     registerPeersRoute(mainSrv, state);
+    state.available = [] { return std::vector<Display>{{"screen", L"", {0, 0, 640, 480}}}; };
+    registerSessionRoutes(mainSrv, false, state);
     mainSrv.Post("/api/settings", [&](const Req& r, Res& res) {
         if (!state.local(r)) return replyError(res, "Local settings required", 403);
         auto doc = MutJsonDoc::object();
@@ -132,6 +134,29 @@ int main() {
 
     int rc = 0;
     do {
+        const struct { const char* os; bool probe; } viewers[] = {
+            {"iOS", false}, {"android", false}, {"IOS", false}, {"AnDrOiD", false}, {"tvOS", false},
+            {"windows", true}, {"macOS", true}, {"linux", true}, {"", true}
+        };
+        for (const auto& [os, probe] : viewers) {
+            {
+                std::lock_guard lock(state.mutex);
+                state.net.peers.front().os = os;
+            }
+            const auto reply = rawRequest(mainPort, "POST", "/api/offer", "win.ts.net:7443",
+                {{"X-Forwarded-For", "100.64.0.99"}, {"Origin", "https://win.ts.net:7443"},
+                 {"Content-Type", "application/json"}}, R"({"displayID":"screen","fps":30})");
+            if (reply.status != 400 || (slow.probes.exchange(0) > 0) != probe) {
+                std::fprintf(stderr, "FAIL: reverse probe for '%s', response=%s\n", os, reply.body.c_str());
+                rc = 1;
+                break;
+            }
+        }
+        if (rc) break;
+        {
+            std::lock_guard lock(state.mutex);
+            state.net.peers.front() = viewerPeer;
+        }
         std::atomic<int> successes{0};
         std::vector<std::thread> callers;
         for (int i = 0; i < 8; ++i) callers.emplace_back([&] {

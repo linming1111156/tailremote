@@ -355,14 +355,22 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     return rtc;
 }
 
+void tailrtc_close(tailrtc_t *rtc)
+{
+    if (!rtc) {
+        return;
+    }
+    atomic_store_explicit(&rtc->stop_flag, 1, memory_order_release);
+    tailrtc_wake_io_thread(rtc);
+}
+
 void tailrtc_destroy(tailrtc_t *rtc)
 {
     if (!rtc) {
         return;
     }
 
-    atomic_store_explicit(&rtc->stop_flag, 1, memory_order_release);
-    tailrtc_wake_io_thread(rtc);
+    tailrtc_close(rtc);
 
     if (rtc->io_thread_started) {
 #if defined(_WIN32)
@@ -589,6 +597,7 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         scfg.send_cb = tailrtc_sctp_dtls_send_cb;
         scfg.on_dc_open = tailrtc_sctp_dc_open_cb;
         scfg.on_dc_message = tailrtc_sctp_dc_msg_cb;
+        scfg.on_dc_drain = tailrtc_sctp_dc_drain_cb;
         rtc->sctp = tailrtc_sctp_create(&scfg);
         if (!rtc->sctp) {
             return -4;

@@ -78,9 +78,10 @@ enum PeerDiscovery {
     static func checkControlDirection(
         _ viewer: TSAccess.Node,
         switchDirection: Bool,
+        port: Int = TSAccess.remotePort,
         completion: @escaping @Sendable (Error?) -> Void
     ) {
-        guard isDesktopOS(viewer.OS), let url = viewer.url else {
+        guard isDesktopOS(viewer.OS), let url = viewer.url(port: port) else {
             completion(nil)
             return
         }

@@ -27,50 +27,44 @@ final class TSAccessExecutableTests: XCTestCase {
         ])
     }
 
-    func testResolveExecutableFindsLocalizedBundleWhenSoleCandidate() throws {
-        let localizedExecutable = tempDir
-            .appendingPathComponent("Applications/Tailscale.localized/Tailscale.app/Contents/MacOS/Tailscale")
-        try FileManager.default.createDirectory(
-            at: localizedExecutable.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+    func testDisconnectedLocalizedAppResolvesWithoutLaunching() throws {
+        let app = try createFakeAppBundle(named: "Applications/Tailscale.localized/Tailscale.app")
+        try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleIdentifier": "test.tailremote.disconnected"], format: .xml, options: 0
+        ).write(to: app.infoPlist)
+        let log = tempDir.appendingPathComponent("calls.log")
+        try Data("#!/bin/sh\necho \"$*\" >> \"\(log.path)\"\n".utf8).write(to: app.exe)
+        let candidates = TSAccess.defaultCandidatePaths.map { tempDir.path + $0 }
 
-        let script = """
-        #!/bin/sh
-        if [ "$1" = "--version" ]; then
-            echo "1.106.4"
-            exit 0
-        fi
-        if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
-            cat <<'JSON'
-        {"BackendState":"Running","TUN":true,"Self":{"ID":"self-1","HostName":"mac","DNSName":"mac.tailnet.ts.net.","OS":"macOS","TailscaleIPs":["100.64.0.1"],"Online":true},"CertDomains":["mac.tailnet.ts.net"],"Peer":{}}
-        JSON
-            exit 0
-        fi
-        if [ "$1" = "serve" ] && [ "$2" = "status" ] && [ "$3" = "--json" ]; then
-            cat <<'JSON'
-        {"TCP":{"\(TSAccess.remotePort)":{"HTTPS":true}},"Web":{"mac.tailnet.ts.net:\(TSAccess.remotePort)":{"Handlers":{"/":{"Proxy":"\(TSAccess.localURL.absoluteString)"}}}}}
-        JSON
-            exit 0
-        fi
-        exit 1
-        """
-        try Data(script.utf8).write(to: localizedExecutable)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: localizedExecutable.path)
+        for _ in 0..<2 {
+            let cli = try TSAccess.cachedExecutable(candidates: candidates)
+            XCTAssertEqual(cli, app.exe.path)
+            XCTAssertThrowsError(try TSAccess.configure(cli: cli)) { error in
+                XCTAssertEqual(error as? TSAccess.AccessError, .disconnected)
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
+    }
 
-        let candidates = [
-            tempDir.appendingPathComponent("Applications/Tailscale.app/Contents/MacOS/Tailscale").path,
-            localizedExecutable.path,
-            tempDir.appendingPathComponent("opt/homebrew/bin/tailscale").path,
-            tempDir.appendingPathComponent("usr/local/bin/tailscale").path
-        ]
+    func testLocalBinLauncherAndIndependentCLIUseTheirOwnConnectionState() throws {
+        let app = try createFakeAppBundle()
+        let log = tempDir.appendingPathComponent("calls.log")
+        try Data("#!/bin/sh\necho app >> \"\(log.path)\"\n".utf8).write(to: app.exe)
+        let cli = tempDir.appendingPathComponent("usr/local/bin/tailscale")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n\(app.exe.path) \"$@\"\n".utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        let resolved = try TSAccess.cachedExecutable(candidates: [cli.path])
+        XCTAssertThrowsError(try TSAccess.configure(cli: resolved)) { error in
+            XCTAssertEqual(error as? TSAccess.AccessError, .disconnected)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
 
-        let resolved = try TSAccess.resolveExecutable(candidates: candidates)
-        XCTAssertEqual(resolved, localizedExecutable.path)
-
-        let access = try TSAccess.configure(cli: resolved)
-        XCTAssertEqual(access.url.absoluteString, "https://mac.tailnet.ts.net:\(TSAccess.remotePort)")
-        XCTAssertEqual(access.addresses, ["100.64.0.1"])
+        try Data("#!/bin/sh\necho \"$*\" >> \"\(log.path)\"\necho '{\"BackendState\":\"Starting\"}'\n".utf8).write(to: cli)
+        XCTAssertThrowsError(try TSAccess.configure(cli: TSAccess.cachedExecutable(candidates: [cli.path]))) { error in
+            XCTAssertEqual(error as? TSAccess.AccessError, .reconnecting)
+        }
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "status --json\n")
     }
 
     func testCachedExecutableReusesResolvedPathAndInvalidatesOnFailure() throws {

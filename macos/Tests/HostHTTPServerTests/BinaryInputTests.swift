@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CTailRTC
 import Foundation
 import XCTest
@@ -633,6 +634,63 @@ final class BinaryInputTests: XCTestCase {
     }
 
     @MainActor
+    func testMouseDraggedEmitsPointerDeltasWithoutEdgeNudge() {
+        let bounds = CGRect(x: 100, y: 50, width: 1001, height: 1001)
+        let cases: [(domButton: UInt8, cgButton: Int64, down: CGEventType, drag: CGEventType, up: CGEventType)] = [
+            (0, 0, .leftMouseDown, .leftMouseDragged, .leftMouseUp),
+            (2, 1, .rightMouseDown, .rightMouseDragged, .rightMouseUp),
+            (1, 2, .otherMouseDown, .otherMouseDragged, .otherMouseUp),
+        ]
+
+        for item in cases {
+            var posted: [CGEvent] = []
+            let session = PlatformInputSession(bounds: bounds) { posted.append($0) }
+            session.handleDirect(Self.makeButtonFrame(down: true, button: item.domButton, x: 0x4000, y: 0x4000, seq: 1))
+            session.handleDirect(Self.makeMoveFrame(x: 0x8000, y: 0x6000, seq: 2))
+            session.handleDirect(Self.makeMoveFrame(x: 0xFFFF, y: 0xFFFF, seq: 3))
+            session.handleDirect(Self.makeMoveFrame(x: 0xFFFF, y: 0xFFFF, seq: 4))
+            session.handleDirect(Self.makeMoveFrame(x: 0x2000, y: 0x3000, seq: 5))
+            session.handleDirect(Self.makeButtonFrame(down: false, button: item.domButton, x: 0x2000, y: 0x3000, seq: 6))
+
+            XCTAssertEqual(posted.map(\.type), [item.down, item.drag, item.drag, item.drag, item.drag, item.up])
+            let pressNumber = posted[0].getIntegerValueField(.mouseEventNumber)
+            XCTAssertGreaterThan(pressNumber, 0)
+            XCTAssertTrue(posted.allSatisfy { $0.getIntegerValueField(.mouseEventNumber) == pressNumber })
+            if item.cgButton >= 2 {
+                XCTAssertEqual(posted[1].getIntegerValueField(.mouseEventButtonNumber), item.cgButton)
+            }
+
+            for idx in 1...4 {
+                let prev = posted[idx - 1].location
+                let curr = posted[idx].location
+                XCTAssertEqual(posted[idx].getIntegerValueField(.mouseEventDeltaX), Int64(curr.x.rounded()) - Int64(prev.x.rounded()))
+                XCTAssertEqual(posted[idx].getIntegerValueField(.mouseEventDeltaY), Int64(curr.y.rounded()) - Int64(prev.y.rounded()))
+            }
+            XCTAssertEqual(posted[3].getIntegerValueField(.mouseEventDeltaX), 0)
+            XCTAssertEqual(posted[3].getIntegerValueField(.mouseEventDeltaY), 0)
+        }
+
+        var subpixel: [CGEvent] = []
+        let subSession = PlatformInputSession(bounds: bounds) { subpixel.append($0) }
+        subSession.handleDirect(Self.makeButtonFrame(down: true, button: 0, x: 0x4000, y: 0x4000, seq: 1))
+        for step in 1...10 {
+            let coord = UInt16(0x4000 + step * 26)
+            subSession.handleDirect(Self.makeMoveFrame(x: coord, y: coord, seq: UInt32(step + 1)))
+        }
+        let drags = subpixel.dropFirst()
+        XCTAssertEqual(drags.reduce(Int64(0)) { $0 + $1.getIntegerValueField(.mouseEventDeltaX) }, 4)
+        XCTAssertEqual(drags.reduce(Int64(0)) { $0 + $1.getIntegerValueField(.mouseEventDeltaY) }, 4)
+        subSession.handleDirect(Self.makeWheelFrame(x: 0x8000, y: 0x8000, dx: 0.1, dy: 0.1))
+        subSession.handleDirect(Self.makeWheelFrame(x: 0x8000, y: 0x8000, dx: 0, dy: 5))
+        let beforeDrag = subpixel.last(where: { $0.type == .leftMouseDragged })!.location
+        subSession.handleDirect(Self.makeMoveFrame(x: 0x8000, y: 0x8000, seq: 12))
+        let afterWheelDrag = subpixel.last!
+        XCTAssertEqual(afterWheelDrag.type, .leftMouseDragged)
+        XCTAssertEqual(afterWheelDrag.getIntegerValueField(.mouseEventDeltaX), Int64(afterWheelDrag.location.x.rounded()) - Int64(beforeDrag.x.rounded()))
+        XCTAssertEqual(afterWheelDrag.getIntegerValueField(.mouseEventDeltaY), Int64(afterWheelDrag.location.y.rounded()) - Int64(beforeDrag.y.rounded()))
+    }
+
+    @MainActor
     func testContextMenuAndIntlHashKeyCodeMapping() {
         var posted: [CGEvent] = []
         let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
@@ -657,6 +715,23 @@ final class BinaryInputTests: XCTestCase {
             XCTAssertEqual(posted[0].getIntegerValueField(.keyboardEventKeycode), expected)
             XCTAssertEqual(posted[1].getIntegerValueField(.keyboardEventKeycode), expected)
         }
+    }
+
+    @MainActor
+    func testCapsLockUnlockAndCleanupPreserveInputSource() async throws {
+        let original = try XCTUnwrap(TISCopyCurrentKeyboardInputSource()?.takeRetainedValue())
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: .zero) { posted.append($0) }
+        for mods: UInt8 in [16, 0, 0] {
+            session.handleDirect(Self.makeKeyFrame(down: true, mods: mods, code: "CapsLock"))
+            session.handleDirect(Self.makeKeyFrame(down: false, mods: mods, code: "CapsLock"))
+        }
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        let current = try XCTUnwrap(TISCopyCurrentKeyboardInputSource()?.takeRetainedValue())
+        XCTAssertTrue(CFEqual(original, current))
+        XCTAssertEqual(posted.map(\.type), Array(repeating: .flagsChanged, count: 6))
+        XCTAssertTrue(posted.allSatisfy { $0.getIntegerValueField(.keyboardEventKeycode) == 0x39 })
+        XCTAssertEqual(posted.map { $0.flags.contains(.maskAlphaShift) }, [true, true, false, false, false, false])
     }
 
     @MainActor

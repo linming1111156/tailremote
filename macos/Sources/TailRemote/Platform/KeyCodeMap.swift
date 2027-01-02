@@ -180,6 +180,23 @@ extension PlatformInputSession {
         return flags
     }
 
+    static func switchCapsLockInputSource() {
+        guard UserDefaults.standard.bool(forKey: "TISRomanSwitchState") else { return }
+        DispatchQueue.main.async {
+            guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return }
+            let target: TISInputSource?
+            if inputSourceBool(current, kTISPropertyInputSourceIsASCIICapable) {
+                typealias CopySource = @convention(c) () -> Unmanaged<TISInputSource>?
+                guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2),
+                                         "TISCopyCurrentNonRomanInputSourceForRomanSwitch") else { return }
+                target = unsafeBitCast(symbol, to: CopySource.self)()?.takeRetainedValue()
+            } else {
+                target = TISCopyCurrentASCIICapableKeyboardInputSource()?.takeRetainedValue()
+            }
+            if let target { TISSelectInputSource(target) }
+        }
+    }
+
     func toggleKoreanInputSource() {
         guard !stopped else { return }
         let hasSnapshot = Self.layoutCacheLock.withLock { Self.cachedCurrentInputSourceID != nil }

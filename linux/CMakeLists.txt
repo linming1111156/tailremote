@@ -565,6 +565,11 @@ if(BUILD_TESTING)
     m
   )
   if(PIPEWIRE_FOUND)
+    add_executable(test_pipewire_pacing tests/contracts/test_pipewire_pacing.c)
+    target_link_libraries(test_pipewire_pacing PRIVATE tailremote_core PkgConfig::PIPEWIRE)
+    target_link_options(test_pipewire_pacing PRIVATE
+      -Wl,--wrap=pw_stream_dequeue_buffer,--wrap=pw_stream_queue_buffer,--wrap=pw_stream_get_state)
+    add_test(NAME test_pipewire_pacing COMMAND test_pipewire_pacing)
     target_compile_definitions(test_portal_pipewire PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
     target_link_libraries(test_portal_pipewire PRIVATE PkgConfig::PIPEWIRE)
   endif()
@@ -712,25 +717,11 @@ if(BUILD_TESTING)
   target_link_libraries(test_stylus_wire PRIVATE tailvision pthread m)
   add_test(NAME test_stylus_wire COMMAND test_stylus_wire)
 
-  add_executable(test_encoder_color
-    tests/hardware/encode_color.c
-    src/encoder/tr_encoder_vaapi.c src/encoder/tr_vaapi_device.c
-    src/encoder/tr_vaapi_upload.c src/encoder/tr_vaapi_bitstream.c src/encoder/tr_vaapi_buffers.c)
-  target_include_directories(test_encoder_color PRIVATE include src)
-  target_compile_options(test_encoder_color PRIVATE -Wall -Wextra -Werror)
-  target_link_libraries(test_encoder_color PRIVATE dl pthread)
-  pkg_check_modules(GBM QUIET IMPORTED_TARGET gbm)
-  if(GBM_FOUND)
-    target_compile_definitions(test_encoder_color PRIVATE TR_TEST_GBM=1)
-    target_link_libraries(test_encoder_color PRIVATE PkgConfig::GBM)
-  endif()
   find_package(Python3 COMPONENTS Interpreter QUIET)
+  include(tests/hardware/CMakeLists.cmake)
   if(Python3_Interpreter_FOUND)
     add_test(NAME test_local_key_bind COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/contracts/test_local_key_bind.py" $<TARGET_FILE:tailremote>)
-    add_test(NAME test_encoder_color COMMAND ${Python3_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/hardware/encoder_contract.py" $<TARGET_FILE:test_encoder_color>)
-    set_tests_properties(test_encoder_color PROPERTIES SKIP_RETURN_CODE 77)
     add_test(
       NAME test_tailhttp_contract
       COMMAND ${Python3_EXECUTABLE}

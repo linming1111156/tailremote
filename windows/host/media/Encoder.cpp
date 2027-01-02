@@ -287,6 +287,18 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
             friendlyName_ = "H264 Encoder MFT";
         }
     }
+    if (!st_->mft && !software_ && vendorId == 0x10DEu) {
+        static constexpr CLSID kNvidiaH264EncoderMft = {
+            0x60f44560, 0x5a20, 0x4857, {0xbf, 0xef, 0xd2, 0x97, 0x73, 0xcb, 0x80, 0x40}
+        };
+        static constexpr CLSID kNvidiaHevcEncoderMft = {
+            0x966f107c, 0x8ea2, 0x425d, {0xb8, 0x22, 0xe4, 0xa7, 0x1b, 0xef, 0x01, 0xd7}
+        };
+        actHr = CoCreateInstance(hevc ? kNvidiaHevcEncoderMft : kNvidiaH264EncoderMft,
+                                 nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&st_->mft));
+        if (!requireHr(actHr, "Activate NVIDIA video encoder MFT", err)) return false;
+        friendlyName_ = hevc ? "NVIDIA HEVC Encoder MFT" : "NVIDIA H.264 Encoder MFT";
+    }
     if (!st_->mft) {
         if (count == 0 && FAILED(actHr)) {
             if (err) *err = "No Media Foundation encoder available for " + backend;
@@ -337,11 +349,12 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     st_->mft.As(&codecApi_);
+    const bool amd = vendorId == 0x1002;
     const bool nvenc = vendorId == 0x10DE;
     const bool tuneNvenc = nvenc && tailVisionEnabled();
     const auto nvencBuffer = static_cast<UINT32>(tuneNvenc
         ? static_cast<int64_t>(bitrate) * 12 / fps_ : bitrate / 2);
-    const UINT32 rcMode = (vbrRateControl_ || (nvenc && !tuneNvenc))
+    const UINT32 rcMode = (vbrRateControl_ || amd || (nvenc && !tuneNvenc))
         ? eAVEncCommonRateControlMode_PeakConstrainedVBR
         : eAVEncCommonRateControlMode_CBR;
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
@@ -442,6 +455,8 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
+    } else if (amd && !hevc) {
+        setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, 17u);
     } else if (nvenc) {
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncVideoMinQP, tuneNvenc ? 12u : 20u);
         setCodecU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, nvencBuffer);

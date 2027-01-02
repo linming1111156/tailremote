@@ -145,7 +145,7 @@ void Input::sendInputs(UINT count, INPUT* events) {
     }
     if (SendInput(count, events, sizeof(INPUT)) == 0) {
         if (syncDesktop(true)) {
-            stylus_.notifyDesktopChanged();
+            desktopChangedLocked();
         }
         SendInput(count, events, sizeof(INPUT));
     }
@@ -216,11 +216,23 @@ void Input::handleMagnify(uint8_t phase, bool hasPos, double x, double y, double
     }
 }
 
-void Input::setBounds(RECT bounds) {
+void Input::subscribeTouch(Touch::Notify notify) {
     std::lock_guard lock(mutex_);
-    if (!EqualRect(&bounds_, &bounds)) {
-        stylus_.release();
+    if (!closed_) touch_.subscribe(std::move(notify));
+}
+
+void Input::desktopChangedLocked() {
+    stylus_.notifyDesktopChanged();
+    if (!closed_) touch_.reset();
+}
+
+void Input::setBounds(RECT bounds, bool switched) {
+    std::lock_guard lock(mutex_);
+    if (!closed_ && (switched || !EqualRect(&bounds_, &bounds))) {
+        if (switched) releaseNonTouchLocked();
+        else stylus_.release();
         bounds_ = bounds;
+        touch_.reset();
     }
 }
 
@@ -230,7 +242,7 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
         std::lock_guard lock(mutex_);
         if (closed_) return;
         if (!sink_ && syncDesktop()) {
-            stylus_.notifyDesktopChanged();
+            desktopChangedLocked();
         }
         stylus_.handle(data, len, bounds_);
         return;
@@ -240,9 +252,12 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     std::lock_guard lock(mutex_);
     if (closed_) return;
     if (!sink_ && syncDesktop()) {
-        stylus_.notifyDesktopChanged();
+        desktopChangedLocked();
     }
     switch (frame.op) {
+    case TR_WIRE_OP_TOUCH:
+        touch_.handle(frame.u.touch, bounds_);
+        break;
     case TR_WIRE_OP_MOUSE_MOVE: {
         const auto& m = frame.u.mouse_move;
         if (!tr_input_state_mouse_move(&state_, m.seq, &kStateOps, this)) return;
@@ -271,7 +286,7 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
                 normCoord(tr_wire_u16_to_norm(w.x), bounds_.left, bounds_.right, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
                 normCoord(tr_wire_u16_to_norm(w.y), bounds_.top, bounds_.bottom, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
         }
-        const double scale = w.is_pixel ? static_cast<double>(WHEEL_DELTA) / 100.0 : 1.0;
+        const double scale = !w.is_pixel ? 1.0 : w.continuous ? 1.6 : WHEEL_DELTA / 100.0;
         handleWheel(static_cast<double>(w.dx) * scale, static_cast<double>(w.dy) * scale);
         break;
     }
@@ -315,12 +330,16 @@ void Input::receiveBinary(const uint8_t* data, size_t len) {
     }
 }
 
-void Input::releaseLocked() {
+void Input::releaseNonTouchLocked() {
     stylus_.release();
     tr_input_state_release_all(&state_, &kStateOps, this);
     wheelX_ = 0.0;
     wheelY_ = 0.0;
     magnifyAccum_ = 0.0;
+}
+void Input::releaseLocked() {
+    touch_.releaseAllTouches();
+    releaseNonTouchLocked();
 }
 void Input::release() {
     std::lock_guard lock(mutex_);
@@ -329,6 +348,7 @@ void Input::release() {
 void Input::close() {
     std::lock_guard lock(mutex_);
     closed_ = true;
+    touch_.close();
     releaseLocked();
 }
 }

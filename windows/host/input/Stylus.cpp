@@ -1,4 +1,5 @@
 #include "input/Stylus.h"
+#include "input/SyntheticPointer.h"
 #include "media/DesktopSync.h"
 #include <algorithm>
 #include <chrono>
@@ -7,42 +8,7 @@
 namespace tv {
 namespace {
 
-using CreateSyntheticPointerDeviceFn = HANDLE(WINAPI*)(POINTER_INPUT_TYPE, ULONG, ULONG);
-using InjectSyntheticPointerInputFn = BOOL(WINAPI*)(HANDLE, const POINTER_TYPE_INFO*, UINT32);
-using DestroySyntheticPointerDeviceFn = void(WINAPI*)(HANDLE);
-
-constexpr ULONG kPointerFeedbackDefault = 1u;
 constexpr UINT32 kSyntheticPenPointerId = 1u;
-
-struct SyntheticPointerApi {
-    CreateSyntheticPointerDeviceFn create = nullptr;
-    InjectSyntheticPointerInputFn inject = nullptr;
-    DestroySyntheticPointerDeviceFn destroy = nullptr;
-    bool available = false;
-};
-
-INIT_ONCE g_apiOnce = INIT_ONCE_STATIC_INIT;
-SyntheticPointerApi g_api{};
-
-BOOL CALLBACK initSyntheticPointerApi(PINIT_ONCE, PVOID, PVOID*) {
-    HMODULE user32 = GetModuleHandleW(L"user32.dll");
-    if (!user32) user32 = LoadLibraryW(L"user32.dll");
-    if (user32) {
-        g_api.create = reinterpret_cast<CreateSyntheticPointerDeviceFn>(
-            GetProcAddress(user32, "CreateSyntheticPointerDevice"));
-        g_api.inject = reinterpret_cast<InjectSyntheticPointerInputFn>(
-            GetProcAddress(user32, "InjectSyntheticPointerInput"));
-        g_api.destroy = reinterpret_cast<DestroySyntheticPointerDeviceFn>(
-            GetProcAddress(user32, "DestroySyntheticPointerDevice"));
-        g_api.available = (g_api.create != nullptr && g_api.inject != nullptr && g_api.destroy != nullptr);
-    }
-    return TRUE;
-}
-
-const SyntheticPointerApi& api() {
-    InitOnceExecuteOnce(&g_apiOnce, initSyntheticPointerApi, nullptr, nullptr);
-    return g_api;
-}
 
 uint64_t steadyNowNs() {
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
@@ -116,7 +82,7 @@ void scheduleTpTimer(PTP_TIMER timer, uint64_t delayNs) {
 } // namespace
 
 bool stylusSupported() {
-    return api().available;
+    return syntheticPointerApi().available;
 }
 
 bool decodePenFrame(const uint8_t* data, size_t len, PenFrame& out) {
@@ -165,7 +131,7 @@ void Stylus::setInactivityTimeoutMs(DWORD timeoutMs) {
 }
 
 HANDLE Stylus::createDeviceLocked() {
-    const auto& fn = api();
+    const auto& fn = syntheticPointerApi();
     if (!fn.available) return nullptr;
     HANDLE h = fn.create(PT_PEN, 1, kPointerFeedbackDefault);
     if (!h) {
@@ -181,7 +147,7 @@ HANDLE Stylus::createDeviceLocked() {
 
 void Stylus::destroyDeviceLocked() {
     if (device_) {
-        api().destroy(device_);
+        syntheticPointerApi().destroy(device_);
         deviceDeskHandle_ = nullptr;
         device_ = nullptr;
         deviceDesktop_.clear();
@@ -221,17 +187,17 @@ bool Stylus::emitLocked(const POINTER_TYPE_INFO& info, bool allowRecovery) {
             POINTER_TYPE_INFO initial = info;
             initial.penInfo.pointerInfo.pointerFlags =
                 POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN;
-            if (api().inject(device_, &initial, 1)) return record();
+            if (syntheticPointerApi().inject(device_, &initial, 1)) return record();
             if (retry) return false;
         }
-        return api().inject(device_, &info, 1) && record();
+        return syntheticPointerApi().inject(device_, &info, 1) && record();
     };
     if (!device_) {
         if (!allowRecovery) return false;
         device_ = createDeviceLocked();
         if (!device_) return false;
         if (injectFirst(false)) return true;
-    } else if (api().inject(device_, &info, 1)) {
+    } else if (syntheticPointerApi().inject(device_, &info, 1)) {
         return record();
     }
     if (!allowRecovery) return false;

@@ -54,8 +54,8 @@
 
 | 平台 | 系統需求 | 直接下載 |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.59 MB) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.56 MB) · [可攜版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.58 MB) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.57 MB) · [可攜版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 鏡像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 | **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.36 MB) · [支援矩陣](../../linux/README.md) |
 
 1. **安裝主機端** - macOS 將 **TailRemote.app** 拖入 `/Applications` 並授予**螢幕錄製**與**輔助使用**權限；Windows 執行單檔安裝程式（詳見 [windows/README.md](../../windows/README.md)）；Linux (Wayland) 安裝 `.pkg.tar.zst` 或 `.deb` 套件並啟用 `tailremote-host.service`（完整支援矩陣見 [linux/README.md](../../linux/README.md)）。
@@ -134,8 +134,8 @@
 
 <br />
 
-- **自製純 C11 WebRTC（`TailRTC`）與 `TailVision` 畫質引擎** - 以精巧的純 C11 協定堆疊（[`tailrtc/`](../../tailrtc/README.md)）取代龐大的 Google `libwebrtc`，支援硬體 HEVC/H.264 視訊（`VideoToolbox`、NVENC、AMF、QuickSync、VA-API）、Opus 音訊（macOS 使用 Apple `AudioToolbox`，Windows 與 Linux 使用內建 `TailOpus`）、壅塞控制與資料通道，將簽章後的 macOS `.dmg` 壓縮至 **`0.57 MB`**；位於 GPU 編碼器上層的純 C11 閉迴路畫質引擎 `TailVision` 能在弱網下以更少頻寬保持文字清晰、捲動流暢。 [深入瞭解 TailVision 的運作原理](https://lewiso.com/writing/tailvision-for-human-eyes)
-- **零框架原生主機端** - 直接針對作業系統原生 API 撰寫：macOS 採用純 AppKit + `Network.framework`，Windows 採用純 Win32/Direct2D + Winsock2（`0.56 MB` 安裝程式），Linux 採用純 C11 Wayland Hub + SNI 系統匣、PipeWire 音訊、Wayland/Portal 擷取與輸入、Desktop Portal 剪貼簿、自動喚醒螢幕與防止休眠以及網路喚醒（Wake-on-LAN，詳見 [linux/README.md](../../linux/README.md)）。無 Electron、無 Qt、無 WebView、無 FFmpeg、無第三方執行期 DLL。
+- **自製純 C11 WebRTC（`TailRTC`）與 `TailVision` 畫質引擎** - 以精巧的純 C11 協定堆疊（[`tailrtc/`](../../tailrtc/README.md)）取代龐大的 Google `libwebrtc`，支援硬體 HEVC/H.264 視訊（`VideoToolbox`、NVENC、AMF、QuickSync、VA-API）、Opus 音訊（macOS 使用 Apple `AudioToolbox`，Windows 與 Linux 使用內建 `TailOpus`）、壅塞控制與資料通道，將簽章後的 macOS `.dmg` 壓縮至 <strong><code>0.58 MB</code></strong>；位於 GPU 編碼器上層的純 C11 閉迴路畫質引擎 `TailVision` 能在弱網下以更少頻寬保持文字清晰、捲動流暢。 [深入瞭解 TailVision 的運作原理](https://lewiso.com/writing/tailvision-for-human-eyes)
+- **零框架原生主機端** - 直接針對作業系統原生 API 撰寫：macOS 採用純 AppKit + `Network.framework`，Windows 採用純 Win32/Direct2D + Winsock2（`0.57 MB` 安裝程式），Linux 採用純 C11 Wayland Hub + SNI 系統匣、PipeWire 音訊、Wayland/Portal 擷取與輸入、Desktop Portal 剪貼簿、自動喚醒螢幕與防止休眠以及網路喚醒（Wake-on-LAN，詳見 [linux/README.md](../../linux/README.md)）。無 Electron、無 Qt、無 WebView、無 FFmpeg、無第三方執行期 DLL。
 - **直連一鍵核准與 `7444` 單埠 TLS/HTTP** - `TailHTTP` 零外部相依，於 `7444` 單一連接埠同時提供 TLS 與 HTTP，主機端一鍵核准與 6 位存取碼並行運作，搭配隨機工作階段 Cookie 與即時撤銷裝置信任。瀏覽器連線零憑證警告，原生用戶端強制 TLS 憑證固定，Tailnet 連線於同區域網路下自動將媒體升級為區域網路直連。
 - **專為桌面與觸控打造** - macOS 與 Windows 以無邊框獨立應用程式視窗開啟，Linux 提供原生 Wayland Hub 介面，附帶可拖曳頂部列與 120 fps 本機游標；手機與平板端提供浮動觸控列，支援長按右鍵與單手按住滑動拖曳、隨系統切換的修飾鍵（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、**`Maxxing`** / **`Data Saver`** 串流模式以及拖放檔案傳輸（**下載**、**桌面**、**剪貼簿**）。
 - **虛擬顯示器與遠端解鎖** - 無螢幕 Mac 原生建立 HiDPI 虛擬顯示器，Windows 一鍵安裝已簽署虛擬顯示器驅動程式（VDD），Linux 原生支援 Wayland 虛擬顯示器（Hyprland、Sway、GNOME 與 KDE Plasma 6），並附帶可選的僅限本機背景服務，支援遠端解鎖鎖定畫面（Ctrl+Alt+Del）、回應 UAC 提示以及控制工作管理員等系統管理員權限視窗。
@@ -174,7 +174,7 @@ cmake -S linux -B linux/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build linux/build
 ```
 
-Apple 公證（`macos/release.sh`）、基準測試與端對端測試指南請參閱 **[docs/DEVELOPMENT.md](../DEVELOPMENT.md)**。
+Apple 公證（`macos/release.sh`）、基準測試與端對端測試指南請參閱 [**docs/DEVELOPMENT.md**](../DEVELOPMENT.md)。
 
 </details>
 

@@ -1,5 +1,7 @@
 """IME key and soft keyboard ordering checks through the minified app."""
 
+from .ime.soft_keyboard_checks import CAPS_LOCK_JS, run_soft_keyboard_selection_checks
+
 
 def meta_shortcut(code):
     return [
@@ -12,6 +14,9 @@ def meta_shortcut(code):
 def run_ime_checks(cdp, session_id, status_state, wait_until):
     cdp.evaluate(
         """(() => {
+          // Keep the test channel open while the mock server has no valid SDP answer.
+          window.__imeFetch = window.fetch;
+          window.fetch = (url, ...args) => url === '/api/offer' ? new Promise(() => {}) : window.__imeFetch(url, ...args);
           window.__imeOriginalCreateDC = RTCPeerConnection.prototype.createDataChannel;
           window.__imeFrames = [];
           window.__imeKeyEvents = [];
@@ -67,6 +72,7 @@ def run_ime_checks(cdp, session_id, status_state, wait_until):
                   }}));
                   stage.focus();
                   window.__imeFrames.length = 0;
+{CAPS_LOCK_JS}
                   for (const key of ['Hankaku', 'Zenkaku', 'ZenkakuHankaku']) {{
                     for (const raw of ['Backquote', '', 'Lang5', 'ZenkakuHankaku']) {{
                       fire('keyup', key, raw);
@@ -775,11 +781,15 @@ def run_ime_checks(cdp, session_id, status_state, wait_until):
             )
             if bfs_res:
                 raise RuntimeError(f"Composition race regression checks failed: {bfs_res!r}")
+            run_soft_keyboard_selection_checks(cdp, android_sid, "window.__androidFrames", check_latched=True)
             cdp.evaluate("window.__androidStream?.getTracks().forEach(t => t.stop())", android_sid)
         finally:
             cdp.call("Target.closeTarget", {"targetId": android_tid})
+        cdp.call("Page.bringToFront", {}, session_id=session_id)
+        run_soft_keyboard_selection_checks(cdp, session_id, "window.__imeFrames", check_latched=False)
     finally:
         cdp.evaluate(
+            "window.fetch = window.__imeFetch; delete window.__imeFetch; "
             "RTCPeerConnection.prototype.createDataChannel = window.__imeOriginalCreateDC; delete window.__imeOriginalCreateDC",
             session_id,
         )

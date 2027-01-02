@@ -1,6 +1,7 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
 #include "input/Stylus.h"
+#include "input/Touch.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
 #include "SettingsStore.h"
@@ -308,7 +309,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true)
-               .set("stylus", stylusSupported());
+               .set("stylus", stylusSupported())
+               .set("nativeTouch", touchSupported());
         if (tailVisionEnabled()) payload.set("supportsQualityMode", true);
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");

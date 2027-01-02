@@ -1,10 +1,7 @@
 #ifndef WIRE_FRAMES_H
 #define WIRE_FRAMES_H
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
+#include "wire_bytes.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,6 +17,7 @@ enum {
     TR_WIRE_OP_TEXT       = 0x07u,
     TR_WIRE_OP_MAGNIFY    = 0x08u,
     TR_WIRE_OP_PEN        = 0x09u,
+    TR_WIRE_OP_TOUCH      = 0x0Au, /* 8..48 bytes */
 
     TR_WIRE_OP_CURSOR_EMBEDDED = 0x10u,
     TR_WIRE_OP_CURSOR_SHAPE    = 0x11u,
@@ -28,12 +26,21 @@ enum {
     TR_WIRE_OP_SAS_RESULT      = 0x14u,
     TR_WIRE_OP_CLIPBOARD_RICH  = 0x15u,
     TR_WIRE_OP_HOST_UPDATE     = 0x16u,
+    TR_WIRE_OP_TOUCH_CAP       = 0x19u,
 };
 
 enum {
     TR_WIRE_MOUSE_BUTTON_COUNT    = 5u,
+    TR_WIRE_KEY_MOD_CAPS_LOCK_TAP = 0x20u,  /* macOS CapsLock keyup only */
     TR_WIRE_WHEEL_FLAG_PIXEL      = 0x01u,
     TR_WIRE_WHEEL_FLAG_HAS_COORDS = 0x02u,
+    TR_WIRE_WHEEL_CONTINUOUS      = 0x04u,
+    TR_WIRE_WHEEL_MOMENTUM        = 0x08u,
+    TR_WIRE_TOUCH_SLOTS           = 10u,
+    TR_WIRE_TOUCH_BEGAN           = 1u,
+    TR_WIRE_TOUCH_MOVED           = 2u,
+    TR_WIRE_TOUCH_ENDED           = 3u,
+    TR_WIRE_TOUCH_CANCELLED       = 4u,
     TR_WIRE_MAGNIFY_BEGIN         = 0u,
     TR_WIRE_MAGNIFY_CHANGE        = 1u,
     TR_WIRE_MAGNIFY_END           = 2u,
@@ -60,7 +67,7 @@ enum {
 typedef struct { uint32_t last_seq; bool has_seq; } tr_wire_seq_t;
 typedef struct { uint8_t mods; uint16_t x, y; uint32_t seq; } tr_wire_mouse_move_t;
 typedef struct { bool down; uint8_t mods, button; uint16_t x, y; uint32_t seq; } tr_wire_mouse_button_t;
-typedef struct { uint8_t mods, flags; bool is_pixel, has_coords; uint16_t x, y; float dx, dy; } tr_wire_wheel_t;
+typedef struct { uint8_t mods, flags; bool is_pixel, has_coords, continuous, momentum; uint16_t x, y; float dx, dy; } tr_wire_wheel_t;
 typedef struct { bool down; uint8_t mods; bool is_repeat; uint8_t code_len; const uint8_t *code; } tr_wire_key_t;
 typedef struct { uint16_t byte_len; const uint8_t *utf8; } tr_wire_text_t;
 typedef struct { uint8_t phase, flags; bool has_pos; uint16_t x, y; float amount; } tr_wire_magnify_t;
@@ -74,6 +81,24 @@ typedef struct {
     uint32_t seq;
 } tr_wire_pen_t;
 
+typedef struct { bool enabled; uint8_t epoch; } tr_wire_touch_cap_t;
+typedef struct {
+    uint8_t epoch;
+    uint16_t seq;
+    uint32_t phases;
+    struct { uint16_t x, y; } points[TR_WIRE_TOUCH_SLOTS]; /* packed in slot order */
+} tr_wire_touch_t;
+
+static inline size_t tr_wire_touch_size(uint32_t phases) {
+    if (phases >> 30u) return 0u;
+    size_t size = 8u;
+    for (unsigned i = 0; i < TR_WIRE_TOUCH_SLOTS; ++i, phases >>= 3u) {
+        if ((phases & 7u) > TR_WIRE_TOUCH_CANCELLED) return 0u;
+        if (phases & 7u) size += 4u;
+    }
+    return size;
+}
+
 typedef struct {
     uint8_t op;
     union {
@@ -84,6 +109,7 @@ typedef struct {
         tr_wire_text_t text;
         tr_wire_magnify_t magnify;
         tr_wire_pen_t pen;
+        tr_wire_touch_t touch;
     } u;
 } tr_wire_input_t;
 
@@ -110,84 +136,11 @@ typedef struct {
         struct { bool fetch; uint32_t len; const uint8_t *utf8; } clipboard_text;
         struct { uint16_t count; tr_wire_clip_file_t files[TR_WIRE_MAX_CLIPBOARD_FILES]; } clipboard_file;
         bool sas_ok;
+        tr_wire_touch_cap_t touch_cap;
         struct { bool is_image; } clipboard_rich;
         tr_wire_host_update_t host_update;
     } u;
 } tr_wire_control_t;
-
-static inline uint16_t tr_wire_read_u16le(const uint8_t *p) {
-    return (uint16_t)((uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8));
-}
-
-static inline int16_t tr_wire_read_i16le(const uint8_t *p) {
-    uint16_t u = tr_wire_read_u16le(p);
-    int16_t v = 0;
-    memcpy(&v, &u, sizeof(v));
-    return v;
-}
-
-static inline uint32_t tr_wire_read_u32le(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static inline uint64_t tr_wire_read_u64le(const uint8_t *p) {
-    return (uint64_t)tr_wire_read_u32le(p) | ((uint64_t)tr_wire_read_u32le(p + 4) << 32);
-}
-
-static inline void tr_wire_write_u16le(uint8_t *p, uint16_t v) {
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8) & 0xFFu);
-}
-
-static inline void tr_wire_write_i16le(uint8_t *p, int16_t v) {
-    uint16_t u = 0;
-    memcpy(&u, &v, sizeof(u));
-    tr_wire_write_u16le(p, u);
-}
-
-static inline void tr_wire_write_u32le(uint8_t *p, uint32_t v) {
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8) & 0xFFu);
-    p[2] = (uint8_t)((v >> 16) & 0xFFu);
-    p[3] = (uint8_t)((v >> 24) & 0xFFu);
-}
-
-static inline void tr_wire_write_u64le(uint8_t *p, uint64_t v) {
-    tr_wire_write_u32le(p, (uint32_t)(v & 0xFFFFFFFFu));
-    tr_wire_write_u32le(p + 4, (uint32_t)(v >> 32));
-}
-
-static inline bool tr_wire_f32_bits_finite(uint32_t bits) {
-    return (bits & 0x7F800000u) != 0x7F800000u;
-}
-
-static inline bool tr_wire_f32_finite(float v) {
-    uint32_t bits = 0;
-    memcpy(&bits, &v, sizeof(bits));
-    return tr_wire_f32_bits_finite(bits);
-}
-
-static inline bool tr_wire_f64_finite(double v) {
-    uint64_t bits = 0;
-    memcpy(&bits, &v, sizeof(bits));
-    return (bits & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL;
-}
-
-static inline bool tr_wire_read_f32le_finite(const uint8_t *p, float *out) {
-    uint32_t bits = tr_wire_read_u32le(p);
-    if (!tr_wire_f32_bits_finite(bits)) return false;
-    float v = 0.0f;
-    memcpy(&v, &bits, sizeof(v));
-    *out = v;
-    return true;
-}
-
-static inline void tr_wire_write_f32le(uint8_t *p, float v) {
-    uint32_t bits = 0;
-    memcpy(&bits, &v, sizeof(bits));
-    tr_wire_write_u32le(p, bits);
-}
 
 static inline double tr_wire_clamp_norm(double v) {
     if (!tr_wire_f64_finite(v) || v <= 0.0) return 0.0;
@@ -333,6 +286,9 @@ static inline bool tr_wire_parse_input(const uint8_t *data, size_t len, tr_wire_
         out->u.wheel.flags = data[2];
         out->u.wheel.is_pixel = (data[2] & TR_WIRE_WHEEL_FLAG_PIXEL) != 0u;
         out->u.wheel.has_coords = (data[2] & TR_WIRE_WHEEL_FLAG_HAS_COORDS) != 0u;
+        out->u.wheel.continuous = (data[2] & TR_WIRE_WHEEL_CONTINUOUS) != 0u;
+        out->u.wheel.momentum = (data[2] & TR_WIRE_WHEEL_MOMENTUM) != 0u;
+        if (out->u.wheel.momentum && !out->u.wheel.continuous) return false;
         out->u.wheel.x = tr_wire_read_u16le(data + 3);
         out->u.wheel.y = tr_wire_read_u16le(data + 5);
         out->u.wheel.dx = dx;
@@ -383,6 +339,19 @@ static inline bool tr_wire_parse_input(const uint8_t *data, size_t len, tr_wire_
         return true;
     }
 
+    case TR_WIRE_OP_TOUCH: {
+        if (len < 8u) return false;
+        tr_wire_touch_t *t = &out->u.touch;
+        t->phases = tr_wire_read_u32le(data + 4);
+        if (len != tr_wire_touch_size(t->phases)) return false;
+        t->epoch = data[1];
+        t->seq = tr_wire_read_u16le(data + 2);
+        for (size_t i = 0; i < (len - 8u) / 4u; ++i) {
+            t->points[i].x = tr_wire_read_u16le(data + 8u + 4u * i);
+            t->points[i].y = tr_wire_read_u16le(data + 10u + 4u * i);
+        }
+        return true;
+    }
     case TR_WIRE_OP_PEN: {
         if (len != 20u) return false;
         uint8_t flags = data[1];
@@ -450,6 +419,8 @@ static inline bool tr_wire_encode_input(const tr_wire_input_t *in, uint8_t *dst,
     case TR_WIRE_OP_WHEEL:
         if (dst_cap < 15u || !tr_wire_f32_finite(in->u.wheel.dx) ||
             !tr_wire_f32_finite(in->u.wheel.dy)) return false;
+        if ((in->u.wheel.flags & (TR_WIRE_WHEEL_MOMENTUM | TR_WIRE_WHEEL_CONTINUOUS)) ==
+            TR_WIRE_WHEEL_MOMENTUM) return false;
         dst[0] = TR_WIRE_OP_WHEEL;
         dst[1] = in->u.wheel.mods;
         dst[2] = in->u.wheel.flags;
@@ -499,6 +470,21 @@ static inline bool tr_wire_encode_input(const tr_wire_input_t *in, uint8_t *dst,
         *out_len = 11u;
         return true;
 
+    case TR_WIRE_OP_TOUCH: {
+        const tr_wire_touch_t *t = &in->u.touch;
+        size_t len = tr_wire_touch_size(t->phases);
+        if (!len || dst_cap < len) return false;
+        dst[0] = TR_WIRE_OP_TOUCH;
+        dst[1] = t->epoch;
+        tr_wire_write_u16le(dst + 2, t->seq);
+        tr_wire_write_u32le(dst + 4, t->phases);
+        for (size_t i = 0; i < (len - 8u) / 4u; ++i) {
+            tr_wire_write_u16le(dst + 8u + 4u * i, t->points[i].x);
+            tr_wire_write_u16le(dst + 10u + 4u * i, t->points[i].y);
+        }
+        *out_len = len;
+        return true;
+    }
     case TR_WIRE_OP_PEN:
         if (dst_cap < 20u || (in->u.pen.flags & TR_WIRE_PEN_FLAG_RESERVED) != 0u ||
             in->u.pen.tilt_x < -TR_WIRE_PEN_MAX_TILT || in->u.pen.tilt_x > TR_WIRE_PEN_MAX_TILT ||
@@ -530,6 +516,11 @@ static inline bool tr_wire_parse_control(const uint8_t *data, size_t len, tr_wir
     out->op = op;
 
     switch (op) {
+    case TR_WIRE_OP_TOUCH_CAP:
+        if (len != 3u || data[1] > 1u || (data[1] && !data[2])) return false;
+        out->u.touch_cap.enabled = data[1] != 0u;
+        out->u.touch_cap.epoch = data[2];
+        return true;
     case TR_WIRE_OP_CURSOR_EMBEDDED:
         if (len < 2u) return false;
         out->u.cursor_embedded = (data[1] != 0u);
@@ -677,6 +668,13 @@ static inline bool tr_wire_encode_control(const tr_wire_control_t *ctrl, uint8_t
     *out_len = 0u;
 
     switch (ctrl->op) {
+    case TR_WIRE_OP_TOUCH_CAP:
+        if (dst_cap < 3u || (ctrl->u.touch_cap.enabled && !ctrl->u.touch_cap.epoch)) return false;
+        dst[0] = TR_WIRE_OP_TOUCH_CAP;
+        dst[1] = (uint8_t)ctrl->u.touch_cap.enabled;
+        dst[2] = ctrl->u.touch_cap.epoch;
+        *out_len = 3u;
+        return true;
     case TR_WIRE_OP_CURSOR_EMBEDDED:
         if (dst_cap < 2u) return false;
         *out_len = tr_wire_encode_cursor_embedded(ctrl->u.cursor_embedded, dst);

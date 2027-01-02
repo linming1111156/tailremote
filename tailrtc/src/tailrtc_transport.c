@@ -238,6 +238,12 @@ static void fire_cb_void(tailrtc_t *rtc, void (*cb)(void *))
     cb(rtc->config.user_data);
 }
 
+void tailrtc_sctp_dc_drain_cb(void *ctx)
+{
+    tailrtc_t *rtc = (tailrtc_t *)ctx;
+    if (rtc) fire_cb_void(rtc, rtc->config.on_datachannel_drain);
+}
+
 /* Called from io_thread_main. */
 void tailrtc_fire_target_bitrate(tailrtc_t *rtc, uint32_t bitrate_bps)
 {

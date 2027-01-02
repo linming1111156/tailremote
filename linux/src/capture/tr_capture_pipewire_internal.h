@@ -41,6 +41,9 @@ struct tr_capture_pw {
     struct spa_source *refresh_timer;
     int64_t refresh_us;
     unsigned refresh_step;
+    int64_t last_content_us;
+    bool content_pending;
+    bool capture_pending;
     struct pw_buffer *last_buffer;
     uint64_t last_video_pts_us;
 

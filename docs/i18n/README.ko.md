@@ -54,8 +54,8 @@ https://tailremote.com/SKILL.md 를 읽고 이 컴퓨터에 TailRemote를 설치
 
 | 플랫폼 | 요구 사항 | 직접 다운로드 |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.59 MB) · [R2 미러](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.56 MB) · [포터블 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 미러](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.58 MB) · [R2 미러](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.57 MB) · [포터블 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 미러](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 | **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.36 MB) · [지원 매트릭스](../../linux/README.md) |
 
 1. **호스트 설치** - macOS는 **TailRemote.app**을 `/Applications`로 옮긴 뒤 **화면 기록** 및 **손쉬운 사용** 권한을 허용하고, Windows는 단일 설치 파일을 실행합니다([windows/README.md](../../windows/README.md) 참고). Linux (Wayland)에서는 `.pkg.tar.zst` 또는 `.deb` 패키지를 설치한 뒤 `tailremote-host.service`를 활성화합니다(전체 지원 매트릭스는 [linux/README.md](../../linux/README.md) 참고).
@@ -134,8 +134,8 @@ https://tailremote.com/SKILL.md 를 읽고 이 컴퓨터에 TailRemote를 설치
 
 <br />
 
-- **자체 순수 C11 WebRTC(`TailRTC`) 및 `TailVision` 화질 엔진** - 거대한 Google `libwebrtc`를 초경량 순수 C11 스택([`tailrtc/`](../../tailrtc/README.md))으로 대체해 하드웨어 HEVC/H.264(`VideoToolbox`, NVENC, AMF, QuickSync, VA-API), Opus 오디오(macOS는 Apple `AudioToolbox`, Windows·Linux는 내장 `TailOpus`), 혼잡 제어, 데이터 채널을 지원하며 서명된 macOS `.dmg`를 **`0.57 MB`**로 줄였습니다. GPU 인코더 위에서 동작하는 순수 C11 폐루프 화질 엔진 `TailVision`은 불안정한 네트워크에서도 더 적은 대역폭으로 글자를 선명하게, 스크롤을 부드럽게 유지합니다. [TailVision의 작동 원리](https://lewiso.com/writing/tailvision-for-human-eyes)
-- **제로 프레임워크 네이티브 호스트** - OS 네이티브 API로 직접 구현했습니다. macOS는 순수 AppKit과 `Network.framework`, Windows는 순수 Win32/Direct2D와 Winsock2(`0.56 MB` 설치 파일), Linux는 순수 C11 Wayland Hub와 SNI 시스템 트레이, PipeWire 오디오, Wayland/Portal 캡처 및 입력, Desktop Portal 클립보드, 자동 디스플레이 깨우기 및 절전 방지, Wake-on-LAN을 지원합니다([linux/README.md](../../linux/README.md)). Electron, Qt, WebView, FFmpeg, 번들 런타임 DLL이 전혀 없습니다.
+- **자체 순수 C11 WebRTC(`TailRTC`) 및 `TailVision` 화질 엔진** - 거대한 Google `libwebrtc`를 초경량 순수 C11 스택([`tailrtc/`](../../tailrtc/README.md))으로 대체해 하드웨어 HEVC/H.264(`VideoToolbox`, NVENC, AMF, QuickSync, VA-API), Opus 오디오(macOS는 Apple `AudioToolbox`, Windows·Linux는 내장 `TailOpus`), 혼잡 제어, 데이터 채널을 지원하며 서명된 macOS `.dmg`를 <strong><code>0.58 MB</code></strong>로 줄였습니다. GPU 인코더 위에서 동작하는 순수 C11 폐루프 화질 엔진 `TailVision`은 불안정한 네트워크에서도 더 적은 대역폭으로 글자를 선명하게, 스크롤을 부드럽게 유지합니다. [TailVision의 작동 원리](https://lewiso.com/writing/tailvision-for-human-eyes)
+- **제로 프레임워크 네이티브 호스트** - OS 네이티브 API로 직접 구현했습니다. macOS는 순수 AppKit과 `Network.framework`, Windows는 순수 Win32/Direct2D와 Winsock2(`0.57 MB` 설치 파일), Linux는 순수 C11 Wayland Hub와 SNI 시스템 트레이, PipeWire 오디오, Wayland/Portal 캡처 및 입력, Desktop Portal 클립보드, 자동 디스플레이 깨우기 및 절전 방지, Wake-on-LAN을 지원합니다([linux/README.md](../../linux/README.md)). Electron, Qt, WebView, FFmpeg, 번들 런타임 DLL이 전혀 없습니다.
 - **직접 연결 원탭 승인 및 단일 포트 `7444` TLS/HTTP** - `TailHTTP`는 외부 의존성 없이 포트 `7444` 하나에서 TLS와 HTTP를 모두 처리하며, 호스트에서 한 번 눌러 승인하는 방식과 6자리 접속 코드를 병행 제공하고 무작위 세션 쿠키와 즉시 기기 취소를 지원합니다. 브라우저는 인증서 경고 없이 접속하고, 네이티브 클라이언트는 TLS 피닝을 적용하며, Tailnet 세션은 같은 LAN에 있을 때 미디어를 직접 LAN 경로로 자동 업그레이드합니다.
 - **데스크톱과 터치 모두에 최적화** - macOS·Windows에서는 프레임 없는 독립 앱 창으로, Linux에서는 네이티브 Wayland Hub UI로 열리며 드래그 가능한 상단 바와 120 fps 로컬 커서를 제공합니다. 모바일·태블릿에서는 길게 눌러 우클릭과 한 손 드래그를 지원하는 플로팅 터치 컨트롤, OS 맞춤 보조키(`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`), **`Maxxing`** / **`Data Saver`** 스트림 모드, 드래그 앤 드롭 파일 전송(**다운로드**, **바탕 화면**, **클립보드**)을 제공합니다.
 - **가상 디스플레이 및 원격 잠금 해제** - 헤드리스 Mac에서 네이티브 HiDPI 가상 디스플레이를 생성하고, Windows에서는 서명된 가상 디스플레이 드라이버(VDD)를 원클릭으로 설치하며, Linux에서는 네이티브 가상 디스플레이(Hyprland, Sway, GNOME, KDE Plasma 6)를 지원합니다. 또한 선택형 로컬 백그라운드 헬퍼를 통해 잠금 화면(Ctrl+Alt+Del) 해제, UAC 프롬프트 응답, 작업 관리자 같은 관리자 권한 앱 제어를 원격으로 처리할 수 있습니다.
@@ -174,7 +174,7 @@ cmake -S linux -B linux/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build linux/build
 ```
 
-Apple 공증(`macos/release.sh`), 벤치마크, E2E 테스트 방법은 **[docs/DEVELOPMENT.md](../DEVELOPMENT.md)**를 참고하세요.
+Apple 공증(`macos/release.sh`), 벤치마크, E2E 테스트 방법은 [**docs/DEVELOPMENT.md**](../DEVELOPMENT.md)를 참고하세요.
 
 </details>
 

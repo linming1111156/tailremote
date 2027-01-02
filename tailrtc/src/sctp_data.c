@@ -213,6 +213,7 @@ void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms)
         return;
     }
 
+    bool drained = false;
     for (;;) {
         sctp_tx_msg_desc_t desc;
         tailrtc_mutex_lock(&sctp->tx_msg_lock);
@@ -263,8 +264,12 @@ void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms)
         sctp->tx_buf_tail += desc.len;
         sctp->tx_msg_tail++;
         tailrtc_mutex_unlock(&sctp->tx_msg_lock);
+        drained = true;
 
         sctp_flush_tx(sctp, now_ms);
+    }
+    if (drained && sctp->cfg.on_dc_drain) {
+        sctp->cfg.on_dc_drain(sctp->cfg.cb_ctx);
     }
 }
 

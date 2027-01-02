@@ -46,6 +46,14 @@ final class VideoToolboxCapabilitiesTests: XCTestCase {
     }
 
     func testConcurrentCallersShareSingleFlightProbe() {
+        checkConcurrentCallers(prewarm: false)
+    }
+
+    func testConcurrentCallersJoinPrewarmedProbe() {
+        checkConcurrentCallers(prewarm: true)
+    }
+
+    private func checkConcurrentCallers(prewarm: Bool) {
         let runs = OSAllocatedUnfairLock(initialState: 0)
         let started = DispatchSemaphore(value: 0)
         let waitEntered = DispatchSemaphore(value: 0)
@@ -65,6 +73,11 @@ final class VideoToolboxCapabilitiesTests: XCTestCase {
             gate.wait()
             return true
         }
+        if prewarm {
+            probe.prewarm()
+            XCTAssertEqual(started.wait(timeout: .now() + .seconds(2)), .success)
+            probe.prewarm()
+        }
         let results = OSAllocatedUnfairLock(initialState: [VideoToolboxCapabilities.Result]())
         let group = DispatchGroup()
         for _ in 0..<8 {
@@ -74,10 +87,6 @@ final class VideoToolboxCapabilitiesTests: XCTestCase {
                 results.withLock { $0.append(value) }
                 group.leave()
             }
-        }
-        guard started.wait(timeout: .now() + .seconds(2)) == .success else {
-            XCTFail("Probe worker did not start")
-            return
         }
         for _ in 0..<8 {
             guard waitEntered.wait(timeout: .now() + .seconds(2)) == .success else {

@@ -76,26 +76,12 @@ private:
 };
 } // namespace
 
-bool Loopback::start(PacketCallback onPacket) {
-    if (running_.load(std::memory_order_relaxed)) return true;
-    HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!readyEvent) return false;
-    struct EventGuard {
-        HANDLE h;
-        ~EventGuard() { if (h) CloseHandle(h); }
-    } eventGuard{readyEvent};
-    bool readyOk = false;
-    thread_ = std::jthread([this, onPacket = std::move(onPacket), readyEvent, &readyOk](std::stop_token stop) mutable {
+void Loopback::start(PacketCallback onPacket) {
+    if (running()) return;
+    running_.store(true, std::memory_order_release);
+    thread_ = std::jthread([this, onPacket = std::move(onPacket)](std::stop_token stop) {
         MmcssGuard mmcss;
         auto init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        bool signaled = false;
-        auto signalReady = [&](bool ok) {
-            if (!signaled) {
-                readyOk = ok;
-                signaled = true;
-                SetEvent(readyEvent);
-            }
-        };
         auto checkAudio = [&](HRESULT hr, const char* op) -> bool {
             if (SUCCEEDED(hr)) return true;
             std::fprintf(stderr, "WASAPI: %s\n", formatHr(hr, op).c_str());
@@ -114,8 +100,6 @@ bool Loopback::start(PacketCallback onPacket) {
             tr_media_audio_rtp_clock_t rtpClock{};
             uint64_t expectedPosition = 0;
             bool hasPosition = false;
-
-            running_.store(true, std::memory_order_release);
 
             {
                 ComPtr<IMMDeviceEnumerator> endpoints;
@@ -151,7 +135,7 @@ bool Loopback::start(PacketCallback onPacket) {
                         }
                     }
 
-                    if (endpoints) {
+                    if (endpoints && !stop.stop_requested()) {
                         // Event notifications avoid waking the capture thread every
                         // few milliseconds while the output device is idle.
                         struct AudioEvent {
@@ -186,9 +170,9 @@ bool Loopback::start(PacketCallback onPacket) {
                         };
                         if (trackAudio(endpoints->GetDefaultAudioEndpoint(eRender, eConsole, &speaker), "Default speaker") &&
                             initialize() &&
+                            !stop.stop_requested() &&
                             trackAudio(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service") &&
                             trackAudio(audio->Start(), "Start system audio")) {
-                            signalReady(true);
                             accumFrames = 0;
                             rtpClock.anchored = 0;
                             hasPosition = false;
@@ -254,11 +238,7 @@ bool Loopback::start(PacketCallback onPacket) {
                             }
                             audio->Stop();
                             accumFrames = 0;
-                        } else {
-                            signalReady(true);
                         }
-                    } else {
-                        signalReady(true);
                     }
 
                     if (lastHr == AUDCLNT_E_SERVICE_NOT_RUNNING || HRESULT_FACILITY(lastHr) == FACILITY_RPC) {
@@ -273,13 +253,10 @@ bool Loopback::start(PacketCallback onPacket) {
                 }
             }
         }
-        signalReady(false);
         if (encoder) tailopus_destroy(encoder);
-        running_.store(false, std::memory_order_release);
         if (SUCCEEDED(init)) CoUninitialize();
+        running_.store(false, std::memory_order_release);
     });
-    WaitForSingleObject(readyEvent, INFINITE);
-    return readyOk;
 }
 
 void Loopback::stop() {
@@ -287,6 +264,5 @@ void Loopback::stop() {
         thread_.request_stop();
         thread_.join();
     }
-    running_.store(false, std::memory_order_release);
 }
 } // namespace tv

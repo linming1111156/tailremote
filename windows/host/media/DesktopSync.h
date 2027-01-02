@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <wtsapi32.h>
+#include <iterator>
 #include <string>
 
 namespace tv {
@@ -12,6 +13,31 @@ struct DesktopSyncState {
     bool mismatch = false;
     DWORD lastError = ERROR_SUCCESS;
 };
+
+inline bool desktopObjectName(HDESK desk, wchar_t* buf, size_t cap, DWORD* errOut = nullptr) {
+    if (errOut) *errOut = ERROR_SUCCESS;
+    if (!desk) {
+        if (errOut) *errOut = ERROR_INVALID_HANDLE;
+        return false;
+    }
+    if (!buf || cap < 2) {
+        if (errOut) *errOut = ERROR_INVALID_PARAMETER;
+        return false;
+    }
+    DWORD needed = 0;
+    const DWORD bytes = static_cast<DWORD>(cap * sizeof(wchar_t));
+    if (!GetUserObjectInformationW(desk, UOI_NAME, buf, bytes, &needed)) {
+        const DWORD err = GetLastError();
+        if (errOut) *errOut = err != ERROR_SUCCESS ? err : ERROR_GEN_FAILURE;
+        return false;
+    }
+    buf[cap - 1] = L'\0';
+    if (buf[0] == L'\0') {
+        if (errOut) *errOut = ERROR_INVALID_DATA;
+        return false;
+    }
+    return true;
+}
 
 inline std::wstring desktopObjectName(HDESK desk, DWORD* errOut = nullptr) {
     if (errOut) *errOut = ERROR_SUCCESS;
@@ -51,19 +77,21 @@ inline DesktopSyncState checkThreadInputDesktop() {
     }
 
     DWORD inputNameErr = ERROR_SUCCESS;
-    const std::wstring inputName = desktopObjectName(input, &inputNameErr);
+    wchar_t inputName[256]{};
+    const bool hasInputName = desktopObjectName(input, inputName, std::size(inputName), &inputNameErr);
     CloseDesktop(input);
 
     HDESK current = GetThreadDesktop(GetCurrentThreadId());
     DWORD currentNameErr = ERROR_SUCCESS;
-    const std::wstring currentName = desktopObjectName(current, &currentNameErr);
-    if (inputName.empty() || currentName.empty()) {
+    wchar_t currentName[256]{};
+    const bool hasCurrentName = desktopObjectName(current, currentName, std::size(currentName), &currentNameErr);
+    if (!hasInputName || !hasCurrentName) {
         state.lastError = inputNameErr != ERROR_SUCCESS ? inputNameErr : currentNameErr;
         return state;
     }
 
-    state.isSecure = (_wcsicmp(inputName.c_str(), L"Default") != 0);
-    if (_wcsicmp(inputName.c_str(), currentName.c_str()) == 0) {
+    state.isSecure = (_wcsicmp(inputName, L"Default") != 0);
+    if (_wcsicmp(inputName, currentName) == 0) {
         state.attachedToInput = true;
     } else {
         state.mismatch = true;
@@ -92,22 +120,24 @@ inline DesktopSyncState syncThreadInputDesktopDetailed(HDESK* ownedOut = nullptr
     }
 
     DWORD inputNameErr = ERROR_SUCCESS;
-    const std::wstring inputName = desktopObjectName(input, &inputNameErr);
+    wchar_t inputName[256]{};
+    const bool hasInputName = desktopObjectName(input, inputName, std::size(inputName), &inputNameErr);
     HDESK current = GetThreadDesktop(GetCurrentThreadId());
-    const std::wstring currentName = desktopObjectName(current);
+    wchar_t currentName[256]{};
+    const bool hasCurrentName = desktopObjectName(current, currentName, std::size(currentName));
 
-    if (!inputName.empty() && !currentName.empty() &&
-        _wcsicmp(inputName.c_str(), currentName.c_str()) == 0) {
+    if (hasInputName && hasCurrentName &&
+        _wcsicmp(inputName, currentName) == 0) {
         CloseDesktop(input);
         state.attachedToInput = true;
-        state.isSecure = (_wcsicmp(inputName.c_str(), L"Default") != 0);
+        state.isSecure = (_wcsicmp(inputName, L"Default") != 0);
         return state;
     }
 
     if (!SetThreadDesktop(input)) {
         state.lastError = GetLastError();
-        state.mismatch = !inputName.empty() && !currentName.empty();
-        state.isSecure = !inputName.empty() && (_wcsicmp(inputName.c_str(), L"Default") != 0);
+        state.mismatch = hasInputName && hasCurrentName;
+        state.isSecure = hasInputName && (_wcsicmp(inputName, L"Default") != 0);
         CloseDesktop(input);
         return state;
     }
@@ -126,8 +156,8 @@ inline DesktopSyncState syncThreadInputDesktopDetailed(HDESK* ownedOut = nullptr
     }
     state.changed = true;
     state.attachedToInput = true;
-    state.isSecure = !inputName.empty() && (_wcsicmp(inputName.c_str(), L"Default") != 0);
-    if (inputName.empty() && inputNameErr != ERROR_SUCCESS) {
+    state.isSecure = hasInputName && (_wcsicmp(inputName, L"Default") != 0);
+    if (!hasInputName && inputNameErr != ERROR_SUCCESS) {
         state.lastError = inputNameErr;
     }
     return state;

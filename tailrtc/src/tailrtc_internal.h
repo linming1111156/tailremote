@@ -388,6 +388,7 @@ typedef int (*tailrtc_sctp_send_cb_t)(void *ctx, const uint8_t *buf, size_t len)
 typedef void (*tailrtc_sctp_dc_open_cb_t)(void *ctx, uint16_t stream_id, const char *label);
 typedef void (*tailrtc_sctp_dc_msg_cb_t)(void *ctx, uint16_t stream_id, uint32_t ppid,
                                          const uint8_t *data, size_t len);
+typedef void (*tailrtc_sctp_dc_drain_cb_t)(void *ctx);
 
 typedef struct tailrtc_sctp_config_s {
     uint16_t local_port;
@@ -397,6 +398,7 @@ typedef struct tailrtc_sctp_config_s {
     tailrtc_sctp_send_cb_t send_cb;
     tailrtc_sctp_dc_open_cb_t on_dc_open;
     tailrtc_sctp_dc_msg_cb_t on_dc_message;
+    tailrtc_sctp_dc_drain_cb_t on_dc_drain;
 } tailrtc_sctp_config_t;
 
 uint32_t tailrtc_crc32c(const uint8_t *data, size_t len);
@@ -624,6 +626,7 @@ int tailrtc_sctp_dtls_send_cb(void *ctx, const uint8_t *buf, size_t len);
 void tailrtc_sctp_dc_open_cb(void *ctx, uint16_t stream_id, const char *label);
 void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
                             const uint8_t *data, size_t len);
+void tailrtc_sctp_dc_drain_cb(void *ctx);
 void tailrtc_fire_target_bitrate(tailrtc_t *rtc, uint32_t bitrate_bps);
 int tailrtc_fire_request_keyframe(tailrtc_t *rtc);
 uint32_t tailrtc_video_frame_packet_count(const tailrtc_rtp_sender_t *sender,

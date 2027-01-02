@@ -153,7 +153,7 @@ final class TailRTCSession: @unchecked Sendable {
     var streamBudget: TailVisionStreamBudget?
     var encoderFallbackReason: String?
     let writeEncoderProperty: EncoderPropertyWriter
-    let probeCapabilities: (Bool) -> VideoToolboxCapabilities.Result
+    let capabilityOverride: ((Bool) -> VideoToolboxCapabilities.Result)?
     @MainActor var codecCache = CodecFormatCache()
     @MainActor var outputSample = (time: DispatchTime.now().uptimeNanoseconds, bytes: UInt64(0), bps: Int?.none)
     var lastEncodeTimestampNs: Int64 = 0
@@ -170,10 +170,10 @@ final class TailRTCSession: @unchecked Sendable {
 
     @MainActor
     init(useSystemAudioCapture: Bool = true,
-         probeCapabilities: @escaping (Bool) -> VideoToolboxCapabilities.Result = VideoToolboxCapabilities.result,
+         probeCapabilities: ((Bool) -> VideoToolboxCapabilities.Result)? = nil,
          writeEncoderProperty: @escaping EncoderPropertyWriter = VTSessionSetProperty) throws {
         self.writeEncoderProperty = writeEncoderProperty
-        self.probeCapabilities = probeCapabilities
+        self.capabilityOverride = probeCapabilities
         self.useSystemAudioCapture = useSystemAudioCapture
         var cfg = tailrtc_config_t()
         let box = TailRTCCallbackBox(session: self)
@@ -540,8 +540,8 @@ final class TailRTCSession: @unchecked Sendable {
         let resolvedProfile: CFString
         let limits: CaptureLimits
         let encName: String
-
         if negotiatedHEVC {
+            if budget != nil, capabilityOverride == nil { VideoToolboxCapabilities.prewarm(hdr: hdrNegotiated) }
             resolvedProfile = kVTProfileLevel_HEVC_Main_AutoLevel
             encName = "VideoToolbox HEVC"
             let fmtpStr = withUnsafePointer(to: &stats.negotiated_fmtp) { ptr -> String in

@@ -43,41 +43,42 @@ final class VideoToolboxCapabilities {
             self.run = run
         }
 
-        func value() -> Result {
-            enum Action {
-                case resolved(Result)
-                case wait(DispatchGroup, DispatchTime, start: Bool)
-            }
-            let action: Action = state.withLockUnchecked { current in
+        private enum Action {
+            case resolved(Result)
+            case wait(DispatchGroup, DispatchTime)
+        }
+
+        private func startIfNeeded() -> Action {
+            state.withLockUnchecked { current in
                 switch current {
                 case .completed(let result):
                     return .resolved(result)
                 case .stalled:
                     return .resolved(.stalled)
                 case .running(let group, let deadline):
-                    return .wait(group, deadline, start: false)
+                    return .wait(group, deadline)
                 case .idle:
                     let group = DispatchGroup()
-                    group.enter()
                     let deadline = DispatchTime.now() + timeout
                     current = .running(group, deadline)
-                    return .wait(group, deadline, start: true)
-                }
-            }
-            switch action {
-            case .resolved(let result):
-                return result
-            case .wait(let group, let deadline, let start):
-                if start {
-                    let thread = Thread { [self] in
+                    DispatchQueue(label: name, qos: .userInitiated).async(group: group) { [self] in
                         let supported = run()
                         state.withLockUnchecked { $0 = .completed(supported ? .dynamicQuality : .bitrateOnly) }
-                        group.leave()
                     }
-                    thread.name = name
-                    thread.qualityOfService = .userInitiated
-                    thread.start()
+                    return .wait(group, deadline)
                 }
+            }
+        }
+
+        func prewarm() {
+            _ = startIfNeeded()
+        }
+
+        func value() -> Result {
+            switch startIfNeeded() {
+            case .resolved(let result):
+                return result
+            case .wait(let group, let deadline):
                 let timedOut = wait(group, deadline) == .timedOut
                 return state.withLockUnchecked { current in
                     switch current {
@@ -110,6 +111,10 @@ final class VideoToolboxCapabilities {
 
     private static let sdr = Probe(name: "TailRemote.vt-probe.sdr") { probe(hdr: false) }
     private static let hdr10 = Probe(name: "TailRemote.vt-probe.hdr") { probe(hdr: true) }
+
+    static func prewarm(hdr: Bool) {
+        (hdr ? hdr10 : sdr).prewarm()
+    }
 
     static func result(hdr: Bool) -> Result {
         (hdr ? hdr10 : sdr).value()

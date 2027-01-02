@@ -330,7 +330,8 @@ extension TailRTCSession {
 
     private func encoderCapability(for color: MediaColor) -> VideoToolboxCapabilities.Result? {
         guard encodeLock.withLock({ isHEVC && streamBudget != nil }) else { return nil }
-        return probeCapabilities(color == .hdr10)
+        let hdr = color == .hdr10
+        return capabilityOverride?(hdr) ?? VideoToolboxCapabilities.result(hdr: hdr)
     }
 
     func prepareVideoEncoder(width: Int, height: Int, color: MediaColor, generation: UInt64) {

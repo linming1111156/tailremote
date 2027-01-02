@@ -125,6 +125,36 @@ final class PlatformStylusTests: XCTestCase {
     }
 
     @MainActor
+    func testProjectedPenTiltProducesRadialTabletEvents() throws {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(
+            bounds: CGRect(x: 0, y: 0, width: 1001, height: 501), stylusTimeoutNs: 0
+        ) { posted.append($0) }
+
+        func check(_ x: Int16, _ y: Int16, azimuth: UInt16 = 0, expectedX: Double, expectedY: Double) throws {
+            posted.removeAll()
+            session.handleDirect(Self.makePenFrame(
+                phase: 0, hasHoverTilt: true, tiltX: x, tiltY: y, azimuth: azimuth, seq: 0
+            ))
+            let event = try XCTUnwrap(posted.last)
+            XCTAssertEqual(event.type, .mouseMoved)
+            XCTAssertEqual(event.getDoubleValueField(.tabletEventTiltX), expectedX, accuracy: 0.0001)
+            XCTAssertEqual(event.getDoubleValueField(.tabletEventTiltY), expectedY, accuracy: 0.0001)
+        }
+
+        let diagonal = 70 / 90 / sqrt(2.0)
+        try check(7000, 0, expectedX: -70.0 / 90, expectedY: 0)
+        try check(0, -7000, azimuth: 27000, expectedX: 0, expectedY: -70.0 / 90)
+        try check(6276, 6276, azimuth: 4500, expectedX: -diagonal, expectedY: diagonal)
+        try check(-6276, -6276, expectedX: diagonal, expectedY: -diagonal)
+        try check(-9000, 0, azimuth: 18000, expectedX: 1, expectedY: 0)
+        try check(0, 9000, azimuth: 9000, expectedX: 0, expectedY: 1)
+        try check(9000, -9000, azimuth: 0, expectedX: -1, expectedY: 0)
+        try check(9000, -9000, azimuth: 33000, expectedX: -sqrt(3.0) / 2, expectedY: -0.5)
+        try check(0, 0, azimuth: 13500, expectedX: 0, expectedY: 0)
+    }
+
+    @MainActor
     func testProximityPressureTiltRollAndEraserSwitchCGEventFields() throws {
         var posted: [CGEvent] = []
         let bounds = CGRect(x: 100, y: 200, width: 1001, height: 501)
@@ -153,14 +183,14 @@ final class PlatformStylusTests: XCTestCase {
         ))
         XCTAssertEqual(posted.count, 1)
         XCTAssertEqual(posted[0].type, .mouseMoved)
-        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltX), 0.5, accuracy: 0.001)
-        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltY), -0.25, accuracy: 0.001)
+        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltX), -0.48520, accuracy: 0.0001)
+        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltY), -0.20098, accuracy: 0.0001)
         XCTAssertEqual(posted[0].getIntegerValueField(.tabletEventPointButtons), 0x02)
 
         posted.removeAll()
         session.handleDirect(Self.makePenFrame(
             phase: 1, barrel: true, hasRoll: true, x: 0x8000, y: 0x8000,
-            pressure: 49151, tiltX: -15000, tiltY: 15000, roll: 13525, seq: 3
+            pressure: 49151, tiltX: -15000, tiltY: 15000, azimuth: 13500, roll: 13525, seq: 3
         ))
         XCTAssertEqual(posted.count, 1)
         XCTAssertEqual(posted[0].type, .leftMouseDown)
@@ -169,8 +199,8 @@ final class PlatformStylusTests: XCTestCase {
         XCTAssertEqual(posted[0].getDoubleValueField(.mouseEventPressure), 0.75, accuracy: 0.01)
         let nsDown = try XCTUnwrap(NSEvent(cgEvent: posted[0]))
         XCTAssertEqual(Double(nsDown.pressure), 0.75, accuracy: 0.01)
-        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltX), -1.0, accuracy: 0.001)
-        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltY), 1.0, accuracy: 0.001)
+        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltX), 1 / sqrt(2.0), accuracy: 0.0001)
+        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventTiltY), 1 / sqrt(2.0), accuracy: 0.0001)
         XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventRotation), 135.25, accuracy: 0.05)
         XCTAssertEqual(posted[0].getIntegerValueField(.tabletEventPointButtons), 0x03)
 

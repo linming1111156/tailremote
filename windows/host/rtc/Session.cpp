@@ -19,6 +19,16 @@ std::string toUpperAscii(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
 }
+
+bool touchHasEnded(const uint8_t* data, size_t len) {
+    if (len < 8u || data[0] != TR_WIRE_OP_TOUCH) return false;
+    uint32_t phases = tr_wire_read_u32le(data + 4);
+    if (len != tr_wire_touch_size(phases)) return false;
+    for (unsigned i = 0; i < TR_WIRE_TOUCH_SLOTS; ++i, phases >>= 3u) {
+        if ((phases & 7u) == TR_WIRE_TOUCH_ENDED) return true;
+    }
+    return false;
+}
 } // namespace
 
 Rtc::Rtc() = default;
@@ -71,6 +81,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
             sendBinary(frame.data(), frame.size());
     });
     cfg.on_datachannel_message = &Session::onDataChannelMessageCb;
+    cfg.on_datachannel_drain = &Session::onDataChannelDrainCb;
     cfg.min_bitrate_bps = 300000u;
     cfg.max_bitrate_bps = static_cast<uint32_t>(std::max(300000, maxBitrate_));
     cfg.mtu = 1200u;
@@ -88,7 +99,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 }
 
 Session::~Session() {
-    closeSession();
+    close();
     if (textFocus_) textFocus_->stop();
     const bool hadTransport = (transport_ != nullptr);
     if (hadTransport) http::globalTransferPacer().sessionEnded();
@@ -111,9 +122,49 @@ Session::~Session() {
     }
 }
 
-void Session::closeSession() {
+void Session::close(bool stopTransport) {
     closed_.store(true, std::memory_order_release);
+    touchCapPending_.store(false, std::memory_order_release);
     input_.close();
+    {
+        std::lock_guard lock(videoMutex_);
+        if (video_) video_->requestStop();
+    }
+    if (stopTransport) closeTransport();
+}
+
+void Session::closeTransport() {
+    if (transport_) tailrtc_close(transport_);
+}
+
+void Session::queueTouchCap(tr_wire_touch_cap_t cap) {
+    if (closed_.load(std::memory_order_acquire)) return;
+    {
+        std::lock_guard lock(touchCapMutex_);
+        pendingTouchCap_ = cap;
+        touchCapPending_.store(true, std::memory_order_release);
+    }
+    flushTouchCap();
+}
+
+void Session::flushTouchCap() {
+    if (!touchCapPending_.load(std::memory_order_acquire)) return;
+    if (closed_.load(std::memory_order_acquire) || !transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(touchCapMutex_);
+    if (!pendingTouchCap_) {
+        touchCapPending_.store(false, std::memory_order_release);
+        return;
+    }
+    tr_wire_control_t ctrl{};
+    ctrl.op = TR_WIRE_OP_TOUCH_CAP;
+    ctrl.u.touch_cap = *pendingTouchCap_;
+    uint8_t bytes[3];
+    size_t len = 0;
+    if (!tr_wire_encode_control(&ctrl, bytes, sizeof(bytes), &len) ||
+        tailrtc_send_datachannel_binary(transport_, bytes, len) == 0) {
+        pendingTouchCap_.reset();
+        touchCapPending_.store(false, std::memory_order_release);
+    }
 }
 
 void Session::onConnectedCb(void* ud) {
@@ -122,11 +173,12 @@ void Session::onConnectedCb(void* ud) {
     self->connected_.store(true, std::memory_order_release);
     self->connectedAtMs_.store(GetTickCount64(), std::memory_order_release);
     self->stats->forceKeyFrame.store(true, std::memory_order_release);
+    self->flushTouchCap();
 }
 
 void Session::onDisconnectedCb(void* ud) {
     auto* self = static_cast<Session*>(ud);
-    self->closeSession();
+    self->close();
 }
 
 void Session::onRequestKeyframeCb(void* ud) {
@@ -153,6 +205,7 @@ void Session::onTargetBitrateCb(void* ud, uint32_t bps) {
     if (dropped) {
         http::globalTransferPacer().noteCongestion();
     }
+    self->flushTouchCap();
 }
 
 void Session::onDataChannelOpenCb(void* ud, const char* label) {
@@ -160,18 +213,27 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
     if (label && std::strcmp(label, "mouse") == 0) return;
     self->dcOpen_.store(true, std::memory_order_release);
     self->sendRecordingPolicyState();
+    if (label && std::strcmp(label, "input") == 0) {
+        self->input_.subscribeTouch([self](tr_wire_touch_cap_t cap) { self->queueTouchCap(cap); });
+    }
+}
+
+void Session::onDataChannelDrainCb(void* ud) {
+    static_cast<Session*>(ud)->flushTouchCap();
 }
 
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0 || self->closed_.load(std::memory_order_acquire)) return;
+    self->flushTouchCap();
     self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
-    if (data[0] >= TR_WIRE_OP_MOUSE_MOVE && data[0] <= TR_WIRE_OP_PEN) {
+    if (data[0] >= TR_WIRE_OP_MOUSE_MOVE && data[0] <= TR_WIRE_OP_TOUCH) {
         self->input_.receiveBinary(data, len);
         self->recordInputPacket(data, len);
         if (self->textFocus_ &&
             ((len == 11 && data[0] == TR_WIRE_OP_MOUSE_UP && data[2] == 0) ||
-             (len == 20 && data[0] == TR_WIRE_OP_PEN && (data[1] & 0x03u) == TR_WIRE_PEN_UP))) {
+             (len == 20 && data[0] == TR_WIRE_OP_PEN && (data[1] & 0x03u) == TR_WIRE_PEN_UP) ||
+             touchHasEnded(data, len))) {
             self->textFocus_->request(self->input_.bounds());
         }
         return;
@@ -235,7 +297,7 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
     int initialRate = 0;
     {
         std::lock_guard lock(videoMutex_);
-        if (video_) return;
+        if (video_ || closed_.load(std::memory_order_acquire)) return;
         const int cap = std::max(kMinBitrateBps, maxBitrateLimit_);
         initialRate = hasTransportTarget_
             ? std::clamp(lastTargetBitrate_, kMinBitrateBps, cap)
@@ -256,8 +318,8 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
             vf.is_keyframe = p.key ? 1 : 0;
             tailrtc_send_video_frame_ex(transport_, &vf);
         },
-        [this](RECT b) { if (textFocus_) textFocus_->cancel(); input_.setBounds(b); },
-        [this] { closeSession(); },
+        [this](RECT b, bool explicitSwitch) { if (textFocus_) textFocus_->cancel(); input_.setBounds(b, explicitSwitch); },
+        [this] { close(); },
         [this](bool embedded) {
             uint8_t frame[2];
             const size_t n = tr_wire_encode_cursor_embedded(embedded, frame);
@@ -277,12 +339,20 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
         }, [this](uint32_t rtpTs90k, uint64_t captureQpcNs, RECT bounds) {
             recordCursorSample(rtpTs90k, captureQpcNs, bounds);
         });
-    std::lock_guard lock(videoMutex_);
-    video_ = std::move(pipeline);
-    if (hasTransportTarget_) {
-        const int cap = std::max(kMinBitrateBps, maxBitrateLimit_);
-        video_->setTargetBitrate(std::clamp(lastTargetBitrate_, kMinBitrateBps, cap));
+    {
+        std::lock_guard lock(videoMutex_);
+        if (closed_.load(std::memory_order_acquire)) {
+            pipeline->requestStop();
+        } else {
+            video_ = std::move(pipeline);
+            if (hasTransportTarget_) {
+                const int cap = std::max(kMinBitrateBps, maxBitrateLimit_);
+                video_->setTargetBitrate(std::clamp(lastTargetBitrate_, kMinBitrateBps, cap));
+            }
+            return;
+        }
     }
+    pipeline.reset();
 }
 
 bool Session::startRecordingEpisode() {
@@ -348,14 +418,12 @@ void Session::recordInputPacket(const uint8_t* data, size_t len) {
 
 void Session::syncAudioLocked(bool wantAudio) {
     if (wantAudio) {
-        if (!loopback_.running()) {
-            loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
-                if (closed_.load(std::memory_order_acquire) ||
-                    !connected_.load(std::memory_order_acquire) || !transport_ || !opusData || len == 0) return;
-                tailrtc_send_audio_packet(transport_, opusData, len, rtpTs48k);
-            });
-        }
-    } else if (loopback_.running()) {
+        loopback_.start([this](const uint8_t* opusData, size_t len, uint32_t rtpTs48k) {
+            if (closed_.load(std::memory_order_acquire) ||
+                !connected_.load(std::memory_order_acquire) || !transport_ || !opusData || len == 0) return;
+            tailrtc_send_audio_packet(transport_, opusData, len, rtpTs48k);
+        });
+    } else {
         loopback_.stop();
     }
 }
@@ -590,8 +658,6 @@ bool Session::switchDisplay(Display display, std::optional<int> fps, std::option
         displayId_ = display_.id;
     }
     if (textFocus_) textFocus_->cancel();
-    input_.release();
-    input_.setBounds(display_.bounds);
     return true;
 }
 
@@ -606,11 +672,13 @@ void Session::displayChanged() {
 
 void Session::sendMessage(const std::string& text) {
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
+    flushTouchCap();
     tailrtc_send_datachannel(transport_, text.data(), text.size());
 }
 
 void Session::sendBinary(const uint8_t* data, size_t len) {
     if (!transport_ || !dcOpen_.load(std::memory_order_acquire) || !data || len == 0) return;
+    flushTouchCap();
     tailrtc_send_datachannel_binary(transport_, data, len);
 }
 

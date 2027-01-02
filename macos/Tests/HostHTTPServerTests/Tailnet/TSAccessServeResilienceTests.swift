@@ -106,6 +106,21 @@ final class TSAccessServeResilienceTests: XCTestCase {
         """
     }
 
+    func testConfigureEnablesMissingServeRouteWhenOnline() throws {
+        let logFile = tempDir.appendingPathComponent("calls.log")
+        let cli = try makeMockCLI(
+            statusJSON: statusJSON(online: true, certDomains: ["mac.tail12345.ts.net"]),
+            serveStatusJSON: "{}",
+            logFile: logFile
+        )
+        let access = try TSAccess.configure(cli: cli)
+        XCTAssertEqual(access.url.absoluteString, "https://mac.tail12345.ts.net:7443")
+        XCTAssertEqual(access.addresses, ["100.64.0.1"])
+        XCTAssertEqual(try String(contentsOf: logFile, encoding: .utf8).split(separator: "\n"), [
+            "status --json", "serve status --json", "serve --bg --https=7443 http://127.0.0.1:17581"
+        ])
+    }
+
     func testConfigureKeepsAlreadyConfiguredServeActiveWhenSelfOffline() throws {
         let logFile = tempDir.appendingPathComponent("calls.log")
         let cli = try makeMockCLI(

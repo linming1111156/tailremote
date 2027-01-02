@@ -120,6 +120,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var pinchLocation: CGPoint?
     private var forwardedToDaemon = false
     private var lastPointerLocation: CGPoint?
+    private var lastMouseLocation: CGPoint?
     private var mousePresses = Array(repeating: MousePress(), count: Int(TR_WIRE_MOUSE_BUTTON_COUNT))
     private var lastClickButton: UInt8 = 0xFF
     private var lastClickTime: TimeInterval = 0
@@ -320,7 +321,6 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                 modifierFlags: activeModifierFlags(),
                 postEvent: postEvent
             )
-            let previousLocation = lastPointerLocation
             let buttonNumber: Int64
             let type: CGEventType
             let held = inputState.buttons
@@ -338,7 +338,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                     point: point,
                     normalizedX: nx,
                     normalizedY: ny,
-                    previous: previousLocation,
+                    previous: lastPointerLocation,
                     bounds: bounds
                 )
                 eventPoint = resolved.point
@@ -346,10 +346,9 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                 deltaY = resolved.deltaY
             } else {
                 eventPoint = point
-                deltaX = 0
-                deltaY = 0
+                deltaX = lastMouseLocation.map { Int64(point.x.rounded()) - Int64($0.x.rounded()) } ?? 0
+                deltaY = lastMouseLocation.map { Int64(point.y.rounded()) - Int64($0.y.rounded()) } ?? 0
             }
-            lastPointerLocation = eventPoint
             guard let event = makeMouseEvent(
                 type: type,
                 point: eventPoint,
@@ -357,6 +356,8 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                 deltaX: deltaX,
                 deltaY: deltaY
             ) else { return }
+            lastPointerLocation = eventPoint
+            lastMouseLocation = eventPoint
             event.flags = flags(fromBits: Int(mods))
             postEvent(event)
 
@@ -366,7 +367,6 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             let nx = tr_wire_u16_to_norm(xRaw)
             let ny = tr_wire_u16_to_norm(yRaw)
             guard let point = point(normalizedX: nx, normalizedY: ny) else { return }
-            lastPointerLocation = point
             guard tr_input_state_commit_mouse_button(&inputState, buttonCode, down, nil, nil) else { return }
             stylus.leaveProximity(
                 fallbackLocation: point,
@@ -389,6 +389,8 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                 lastClickPoint = point
             }
             guard let event = makeMouseEvent(type: type, point: point, cgButtonNumber: buttonNumber) else { return }
+            lastPointerLocation = point
+            lastMouseLocation = point
             event.setIntegerValueField(.mouseEventClickState, value: lastClickCount)
             event.flags = flags(fromBits: Int(mods))
             postEvent(event)
@@ -586,6 +588,10 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         event.flags = eventFlags
         if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         postEvent(event)
+
+        if key == kVK_CapsLock && !down && modifiers == TR_WIRE_KEY_MOD_CAPS_LOCK_TAP {
+            Self.switchCapsLockInputSource()
+        }
     }
 
     struct TextKeyStroke: Equatable {

@@ -210,6 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var wantsTailscalePolling: Bool {
         HubViewModel.shouldPoll(host: host, tab: hubModel?.shareTab ?? HubViewModel.savedShareTab, hasPeers: !peers.isEmpty || hubModel?.peers.isEmpty == false)
     }
+    var signingInToTailscale = false
     private var logTailnetErrors = false
     private lazy var tailnetRecovery = TailnetRecoveryController(
         shouldAutoRecover: { [weak self] in self?.wantsTailscalePolling ?? false },
@@ -270,7 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func connectTailnet() async {
+    func connectTailnet() async {
         await syncTailnetStatus(logErrors: true)
         mainWindow?.model.refreshPeers(skipSync: true)
     }
@@ -700,8 +701,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         mainWindow?.show(refreshPeers: refreshPeers)
     }
-
-    @objc private func connectAgain() { Task { await connectTailnet() } }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openMainWindow()

@@ -610,13 +610,20 @@ export function installSoftKeyboard({
     }[event.inputType];
     if (!special) return;
     if (compositionTimer) flushText();
-    if (special === 'Backspace' && committed && !latched.size) {
-      const len = softKeyboard.value.length;
-      const atEnd =
-        typeof softKeyboard.selectionStart === 'number' &&
-        softKeyboard.selectionStart === len &&
-        softKeyboard.selectionEnd === len;
-      if (atEnd && len && !softKeyboard.value.endsWith(spacer)) return;
+    if ((special === 'Backspace' || special === 'Delete') && committed && !latched.size) {
+      const value = softKeyboard.value;
+      const len = value.length;
+      const start = softKeyboard.selectionStart;
+      const end = softKeyboard.selectionEnd;
+      if (typeof start === 'number' && typeof end === 'number') {
+        const atEnd =
+          special === 'Backspace' && start === len && end === len && len > 0 && !value.endsWith(spacer);
+        const selectsSuffix =
+          start < end &&
+          !value.slice(end).replaceAll(spacer, '') &&
+          value.slice(start, end).replaceAll(spacer, '').length > 0;
+        if (atEnd || selectsSuffix) return;
+      }
     }
     if (event.cancelable) {
       event.preventDefault();

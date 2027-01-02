@@ -589,7 +589,7 @@ def run_swap_ctrl_cmd_check(
               const findSwapButtons = () => {
                 document.getElementById('qualityButton').click();
                 const details = document.querySelector('#panel details');
-                if (details) details.open = true;
+                if (details.open) throw new Error('Advanced opened with Settings');
                 for (const field of document.querySelectorAll('#panel .field')) {
                   if (field.textContent.includes('Swap Ctrl / Cmd')) {
                     const btns = [...field.querySelectorAll('button')];
@@ -600,7 +600,7 @@ def run_swap_ctrl_cmd_check(
               };
               const before = firePair();
               const { off, on } = findSwapButtons();
-              if (!off || !on) return { error: 'Swap Ctrl / Cmd segmented control not found' };
+              if (!off?.checkVisibility() || !on?.checkVisibility()) return { error: 'Swap Ctrl / Cmd is hidden' };
               const initialOff = off.getAttribute('aria-pressed');
               on.click();
               const onPressed = on.getAttribute('aria-pressed');

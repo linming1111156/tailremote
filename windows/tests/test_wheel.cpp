@@ -71,8 +71,8 @@ int main() {
     WaitForSingleObject(ready, INFINITE);
     CloseHandle(ready);
     tv::Input input(RECT{0, 0, 1920, 1080});
-    auto sendPacket = [&](float dx, float dy) {
-        uint8_t packet[15]{0x04, 0, 1};
+    auto sendPacket = [&](float dx, float dy, uint8_t flags = 1) {
+        uint8_t packet[15]{0x04, 0, flags};
         std::memcpy(packet + 7, &dx, sizeof(dx));
         std::memcpy(packet + 11, &dy, sizeof(dy));
         input.receiveBinary(packet, sizeof(packet));
@@ -116,6 +116,22 @@ int main() {
         for (auto delta : vertical) std::printf("fractional vertical: %ld\n", delta);
         for (auto delta : horizontal) std::printf("fractional horizontal: %ld\n", delta);
     }
+    vertical.clear();
+    horizontal.clear();
+    lock.unlock();
+    for (int i = 0; i < 10; ++i) sendPacket(0.25f, 0.25f, i < 4 ? 0x05 : 0x0d);
+    pump(8);
+    lock.lock();
+    ok = ok && vertical == std::vector<LONG>(4, -1) && horizontal == std::vector<LONG>(4, 1);
+    vertical.clear();
+    horizontal.clear();
+    lock.unlock();
+    sendPacket(120, 120, 0);
+    sendPacket(120, 120, 4);
+    sendPacket(120, 120, 9);
+    pump(4);
+    lock.lock();
+    ok = ok && vertical == std::vector<LONG>(2, -120) && horizontal == std::vector<LONG>(2, 120);
     lock.unlock();
     PostThreadMessageW(hookThreadId, WM_QUIT, 0, 0);
     observer.join();

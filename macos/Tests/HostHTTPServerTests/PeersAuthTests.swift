@@ -18,10 +18,37 @@ final class PeersAuthTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func unusedPort() throws -> UInt16 {
+    func testReverseControlProbesOnlyDesktopViewers() async throws {
+        let (fd, port) = boundLoopbackSocket()
+        XCTAssertEqual(Darwin.listen(fd, 4), 0)
+        let listener = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
+        let probed = Locked(false)
+        listener.setEventHandler {
+            let client = Darwin.accept(fd, nil, nil)
+            probed.value = true
+            Darwin.close(client)
+        }
+        listener.setCancelHandler { Darwin.close(fd) }
+        listener.resume()
+        defer { listener.cancel() }
+
+        for os in ["iOS", "android", "macOS"] {
+            let viewer = try XCTUnwrap(TSAccess.Node(dictionary: [
+                "ID": "viewer", "DNSName": "127.0.0.1.", "OS": os, "Online": true
+            ]))
+            let error = await withCheckedContinuation { continuation in
+                PeerDiscovery.checkControlDirection(viewer, switchDirection: false, port: Int(port)) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            XCTAssertNil(error)
+            XCTAssertEqual(probed.value, os == "macOS", os)
+        }
+    }
+
+    private func boundLoopbackSocket() -> (Int32, UInt16) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)
-        defer { Darwin.close(fd) }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -40,7 +67,7 @@ final class PeersAuthTests: XCTestCase {
             }
         }
         XCTAssertEqual(got, 0)
-        return UInt16(bigEndian: addr.sin_port)
+        return (fd, UInt16(bigEndian: addr.sin_port))
     }
 
     private func request(
@@ -126,7 +153,8 @@ final class PeersAuthTests: XCTestCase {
             url: URL(string: "https://legacy.ts.net:7443")
         )
 
-        let directPort = try unusedPort()
+        let (fd, directPort) = boundLoopbackSocket()
+        Darwin.close(fd)
         let directToken = "A3K9M7"
         let host = await MainActor.run { () -> HostController in
             let controller = HostController()

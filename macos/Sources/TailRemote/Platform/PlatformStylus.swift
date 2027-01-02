@@ -24,6 +24,26 @@ struct BinaryPenFrame: Equatable {
     let roll: UInt16
     let seq: UInt32
 
+    fileprivate var tabletTilt: CGPoint {
+        let x = Double(tiltX), y = Double(tiltY)
+        let radius: Double
+        if abs(x) >= 9000 || abs(y) >= 9000 {
+            radius = 1
+        } else {
+            let u = tan(x * .pi / 18000)
+            let v = tan(y * .pi / 18000)
+            let length = hypot(u, v)
+            guard length > 0 else { return .zero }
+            radius = atan(length) * 2 / .pi
+            if azimuth == 0 {
+                let scale = radius / length
+                return CGPoint(x: -u * scale, y: v * scale)
+            }
+        }
+        let angle = Double(azimuth) * .pi / 18000
+        return CGPoint(x: -radius * cos(angle), y: radius * sin(angle))
+    }
+
     static func decode(_ raw: UnsafeRawBufferPointer) -> BinaryPenFrame? {
         guard raw.count == 20,
               let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
@@ -163,8 +183,7 @@ final class PlatformStylusState {
             currentEraser = frame.eraser
         }
 
-        let clampedTiltX = Double(min(max(Int(frame.tiltX), -9000), 9000)) / 9000.0
-        let clampedTiltY = Double(min(max(Int(frame.tiltY), -9000), 9000)) / 9000.0
+        let tilt = frame.tabletTilt
         let rotation = frame.hasRoll ? Double(min(Int(frame.roll), 35999)) / 100.0 : 0.0
         let barrelMask: Int64 = frame.barrel ? 0x02 : 0x00
 
@@ -188,8 +207,7 @@ final class PlatformStylusState {
                     postEvent: postEvent
                 )
             }
-            let tx = frame.hasHoverTilt ? clampedTiltX : 0.0
-            let ty = frame.hasHoverTilt ? clampedTiltY : 0.0
+            let hoverTilt = frame.hasHoverTilt ? tilt : .zero
             emitTabletMouse(
                 type: .mouseMoved,
                 point: point,
@@ -197,8 +215,8 @@ final class PlatformStylusState {
                 xRaw: frame.x,
                 yRaw: frame.y,
                 pressure: 0,
-                tiltX: tx,
-                tiltY: ty,
+                tiltX: hoverTilt.x,
+                tiltY: hoverTilt.y,
                 rotation: rotation,
                 buttons: barrelMask,
                 clickState: 0,
@@ -219,8 +237,8 @@ final class PlatformStylusState {
                 xRaw: frame.x,
                 yRaw: frame.y,
                 pressure: pressure,
-                tiltX: clampedTiltX,
-                tiltY: clampedTiltY,
+                tiltX: tilt.x,
+                tiltY: tilt.y,
                 rotation: rotation,
                 buttons: 0x01 | barrelMask,
                 clickState: clickState,
@@ -238,8 +256,8 @@ final class PlatformStylusState {
                     xRaw: frame.x,
                     yRaw: frame.y,
                     pressure: pressure,
-                    tiltX: clampedTiltX,
-                    tiltY: clampedTiltY,
+                    tiltX: tilt.x,
+                    tiltY: tilt.y,
                     rotation: rotation,
                     buttons: 0x01 | barrelMask,
                     clickState: 0,
@@ -247,8 +265,7 @@ final class PlatformStylusState {
                     postEvent: postEvent
                 )
             } else {
-                let tx = frame.hasHoverTilt ? clampedTiltX : 0.0
-                let ty = frame.hasHoverTilt ? clampedTiltY : 0.0
+                let hoverTilt = frame.hasHoverTilt ? tilt : .zero
                 emitTabletMouse(
                     type: .mouseMoved,
                     point: point,
@@ -256,8 +273,8 @@ final class PlatformStylusState {
                     xRaw: frame.x,
                     yRaw: frame.y,
                     pressure: 0,
-                    tiltX: tx,
-                    tiltY: ty,
+                    tiltX: hoverTilt.x,
+                    tiltY: hoverTilt.y,
                     rotation: rotation,
                     buttons: barrelMask,
                     clickState: 0,
@@ -277,8 +294,8 @@ final class PlatformStylusState {
                     xRaw: frame.x,
                     yRaw: frame.y,
                     pressure: 0,
-                    tiltX: clampedTiltX,
-                    tiltY: clampedTiltY,
+                    tiltX: tilt.x,
+                    tiltY: tilt.y,
                     rotation: rotation,
                     buttons: barrelMask,
                     clickState: 1,

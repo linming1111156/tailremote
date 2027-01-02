@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -193,6 +194,24 @@ int main() {
         const size_t ip6b = sdp2.find("fd7a:115c:a1e0::10 ", pos4b);
         CHECK(sdp2.find("c=IN IP4 100.64.0.10") != std::string::npos);
         CHECK(ip4b != std::string::npos && ip6b != std::string::npos && ip4b < ip6b);
+    }
+
+    // 4. Stop and destruction release the capture callback on rapid restarts.
+    for (int i = 0; i < 16; ++i) {
+        auto lifetime = std::make_shared<int>();
+        {
+            tv::Loopback loopback;
+            loopback.start([lifetime](const uint8_t*, size_t, uint32_t) {});
+            CHECK(loopback.running());
+            loopback.start({});
+            CHECK(lifetime.use_count() > 1);
+            loopback.stop();
+            CHECK(!loopback.running());
+            CHECK(lifetime.use_count() == 1);
+            loopback.start([lifetime](const uint8_t*, size_t, uint32_t) {});
+            CHECK(loopback.running());
+        }
+        CHECK(lifetime.use_count() == 1);
     }
 
     WSACleanup();

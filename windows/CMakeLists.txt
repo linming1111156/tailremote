@@ -86,6 +86,7 @@ add_library(rtc STATIC
   host/json/Json.cpp
   host/rtc/EpisodeRecorder.cpp
   host/input/Stylus.cpp
+  host/input/Touch.cpp
   host/rtc/Input.cpp
   host/rtc/RtcMedia.cpp
   host/rtc/Session.cpp
@@ -290,32 +291,17 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_direct_network PRIVATE host)
   add_test(NAME test_direct_network COMMAND test_direct_network)
 
-  add_executable(test_input tests/test_input.cpp host/rtc/Input.cpp host/input/Stylus.cpp $<TARGET_OBJECTS:noeh_stubs>)
-  target_include_directories(test_input PRIVATE host)
-  target_compile_definitions(test_input PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-  if(MSVC)
-    target_link_options(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
-  endif()
-  target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32)
-  add_test(NAME test_input COMMAND test_input)
-
-  add_executable(test_stylus tests/test_stylus.cpp host/rtc/Input.cpp host/input/Stylus.cpp $<TARGET_OBJECTS:noeh_stubs>)
-  target_include_directories(test_stylus PRIVATE host)
-  target_compile_definitions(test_stylus PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-  if(MSVC)
-    target_link_options(test_stylus PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
-  endif()
-  target_link_libraries(test_stylus PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32)
-  add_test(NAME test_stylus COMMAND test_stylus)
-
-  add_executable(test_wheel tests/test_wheel.cpp host/rtc/Input.cpp host/input/Stylus.cpp $<TARGET_OBJECTS:noeh_stubs>)
-  target_include_directories(test_wheel PRIVATE host)
-  target_compile_definitions(test_wheel PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
-  if(MSVC)
-    target_link_options(test_wheel PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
-  endif()
-  target_link_libraries(test_wheel PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32 wtsapi32)
-  add_test(NAME test_wheel COMMAND test_wheel)
+  foreach(_input_test test_input test_stylus test_wheel)
+    add_executable(${_input_test} tests/${_input_test}.cpp)
+    target_link_libraries(${_input_test} PRIVATE rtc)
+    add_test(NAME ${_input_test} COMMAND ${_input_test})
+  endforeach()
+  add_executable(test_touch tests/test_touch.cpp host/rtc/Session.cpp)
+  target_include_directories(test_touch PRIVATE ../shared)
+  target_compile_definitions(test_touch PRIVATE tailrtc_send_datachannel_binary=fixtureSendBinary)
+  target_link_libraries(test_touch PRIVATE host)
+  add_test(NAME test_touch COMMAND test_touch)
+  set_tests_properties(test_input test_stylus test_wheel test_touch PROPERTIES RESOURCE_LOCK desktop_input)
 
   add_executable(test_tailnet_serve tests/test_tailnet_serve.cpp host/json/Json.cpp)
   target_include_directories(test_tailnet_serve PRIVATE host host/json)
@@ -366,7 +352,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_test(NAME test_desktop_rotation COMMAND test_desktop_rotation)
 
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_scene_rate_budget test_hevc_color_metadata test_software_pipeline test_hevc_vui test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_tar_unpack test_wake_on_lan test_direct_network test_input test_stylus test_wheel test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_firewall_sync test_direct_auth test_peers_auth test_peer_discovery test_wgc_seh test_wgc_bridge test_desktop_rotation)
+    foreach(_tv_test test_json test_capture_fit test_scene_rate_budget test_hevc_color_metadata test_software_pipeline test_hevc_vui test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_tar_unpack test_wake_on_lan test_direct_network test_input test_stylus test_wheel test_touch test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_firewall_sync test_direct_auth test_peers_auth test_peer_discovery test_wgc_seh test_wgc_bridge test_desktop_rotation)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import re
 import socket
+import socketserver
 import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -39,8 +41,8 @@ class DirectProtocol(unittest.TestCase):
         self.env = dict(os.environ, HOME=tmp.name, TAILREMOTE_SETTINGS_PATH=str(self.root / 'settings.json'))
 
     @contextlib.contextmanager
-    def host(self, mode='on'):
-        with subprocess.Popen([HOST, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def host(self, mode='on', *args):
+        with subprocess.Popen([HOST, mode, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               env=self.env) as proc:
             self.proc = proc
             try:
@@ -104,6 +106,21 @@ class DirectProtocol(unittest.TestCase):
                 return data, cookie
             time.sleep(.01)
         self.fail('No decision received')
+
+    def test_tailnet_reverse_probe(self):
+        probed = threading.Event()
+
+        class Peer(socketserver.BaseRequestHandler):
+            def handle(self):
+                probed.set()
+
+        with socketserver.TCPServer(('127.0.0.1', 0), Peer) as peer, self.host('off', str(peer.server_address[1])):
+            threading.Thread(target=peer.serve_forever, daemon=True).start()
+            with contextlib.ExitStack() as stack:
+                stack.callback(peer.shutdown)
+                for address, expected in [('100.64.0.2', False), ('100.64.0.3', False), ('100.64.0.4', True)]:
+                    self.call('/api/offer', OFFER, tailnet=True, headers={'X-Forwarded-For': address})
+                    self.assertEqual(probed.is_set(), expected, address)
 
     def test_link_paths_and_redirects(self):
         with self.host():

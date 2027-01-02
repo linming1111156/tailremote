@@ -1,6 +1,7 @@
 #pragma once
 #include "../../../shared/input_state.h"
 #include "input/Stylus.h"
+#include "input/Touch.h"
 #include <windows.h>
 #include <cstdint>
 #include <mutex>
@@ -18,7 +19,9 @@ public:
         tr_input_state_init(&state_, 0x1Du);
     }
     RECT bounds() { std::lock_guard lock(mutex_); return bounds_; }
-    void setBounds(RECT bounds);
+    void setBounds(RECT bounds, bool switched = false);
+    tr_wire_touch_cap_t touchCapability() { return touch_.capability(); }
+    void subscribeTouch(Touch::Notify notify);
     void setStylusTimeoutMs(DWORD timeoutMs) {
         std::lock_guard lock(mutex_);
         stylus_.setInactivityTimeoutMs(timeoutMs);
@@ -37,7 +40,9 @@ private:
     void handleKey(std::string_view code, bool down, bool repeat = false);
     void handleWheel(double dxRaw, double dyRaw);
     void handleMagnify(uint8_t phase, bool hasPos, double x, double y, double amount);
+    void releaseNonTouchLocked();
     void releaseLocked();
+    void desktopChangedLocked();
 
     RECT bounds_;
     InputSink sink_ = nullptr;
@@ -49,5 +54,6 @@ private:
     double wheelY_ = 0.0;
     double magnifyAccum_ = 0.0;
     Stylus stylus_;
+    Touch touch_;
 };
 }

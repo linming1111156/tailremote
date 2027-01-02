@@ -56,6 +56,19 @@ int main(int argc, char **argv) {
     h->cfg.port = 0;
     strcpy(h->ts.ipv4, "100.64.0.1");
     strcpy(h->ts.url, "https://desk.ts.net:7443");
+    if (argc > 2) {
+        tr_ts_peer_t peers[] = {
+            { .ipv4 = "100.64.0.2", .os = "iOS", .dns = "127.0.0.1" },
+            { .ipv4 = "100.64.0.3", .os = "android", .dns = "127.0.0.1" },
+            { .ipv4 = "100.64.0.4", .os = "windows", .dns = "127.0.0.1" },
+        };
+        h->cfg.https_port = (uint16_t)atoi(argv[2]);
+        h->ts.running = true;
+        h->ts.peer_count = sizeof(peers) / sizeof(peers[0]);
+        h->ts.peers = malloc(sizeof(peers));
+        assert(h->ts.peers);
+        memcpy(h->ts.peers, peers, sizeof(peers));
+    }
     h->session_inactive = argc > 1 && !strcmp(argv[1], "inactive");
     h->session_locked = argc > 1 && !strcmp(argv[1], "locked");
     assert(tr_host_generate_random_hex(h->local_key, TR_LOCAL_KEY_BYTES));

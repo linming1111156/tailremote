@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import os
 import Security
+import SystemConfiguration
 
 /// TailRemote receives HTTPS signaling through a private Tailscale Serve route.
 /// The media socket is negotiated separately using the host's tailnet address.
@@ -39,6 +40,7 @@ struct TSAccess: Sendable {
         static let reconnecting = AccessError("Tailscale is reconnecting...", isTransient: true, preservesRemoteOrigin: true)
         static let reconnectingUnconfigured = AccessError("Tailscale is reconnecting...", isTransient: true, preservesRemoteOrigin: false)
         static let notInstalled = AccessError("Tailscale isn’t installed.")
+        static let disconnected = AccessError("Connect to Tailscale.")
         static let tunRequired = AccessError(
             "Tailscale userspace networking (TUN=false) is not supported. Enable Tailscale TUN mode (or use Tailscale.app), or use Direct Network."
         )
@@ -136,9 +138,11 @@ struct TSAccess: Sendable {
             self.LastSeen = dict["LastSeen"] as? String
         }
 
-        var url: URL? {
+        var url: URL? { url(port: TSAccess.remotePort) }
+
+        func url(port: Int) -> URL? {
             let host = DNSName.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            return host.isEmpty ? nil : URL(string: "https://\(host):\(TSAccess.remotePort)")
+            return host.isEmpty ? nil : URL(string: "https://\(host):\(port)")
         }
 
         var networkPath: String? {
@@ -410,10 +414,47 @@ struct TSAccess: Sendable {
         return false
     }
 
+    private static func appContents(for cli: String) -> String? {
+        func contents(_ path: String) -> String? {
+            guard path.lowercased().hasSuffix("/tailscale.app/contents/macos/tailscale") else { return nil }
+            return appBundleContentsDirectory(for: path)
+        }
+        guard let resolved = canonicalPath(cli) else { return nil }
+        if let app = contents(resolved) { return app }
+        var st = stat()
+        guard Darwin.lstat(resolved, &st) == 0, st.st_size <= 512,
+              let script = try? String(contentsOfFile: resolved, encoding: .utf8) else { return nil }
+        let words = script.split(whereSeparator: \.isWhitespace)
+        guard words.count == 3, words[0] == "#!/bin/sh", words[2] == "\"$@\"",
+              words[1].hasPrefix("/"), let target = canonicalPath(String(words[1])),
+              FileManager.default.isExecutableFile(atPath: target) else { return nil }
+        return contents(target)
+    }
+
+    private static func vpnConnected(_ contents: String) -> Bool {
+        let app = URL(fileURLWithPath: contents).deletingLastPathComponent()
+        guard let id = Bundle(url: app)?.bundleIdentifier else { return false }
+        let patterns = ["Setup:/Network/Service/[^/]+/Interface", "State:/Network/Service/[^/]+/IPv[46]"]
+        guard let entries = SCDynamicStoreCopyMultiple(nil, nil, patterns as CFArray) as? [String: [String: Any]] else {
+            return false
+        }
+        for (key, interface) in entries where interface["SubType"] as? String == id {
+            let service = String(key.split(separator: "/")[3])
+            guard ["IPv4", "IPv6"].contains(where: { family in
+                let state = entries["State:/Network/Service/\(service)/\(family)"]
+                return (state?["Addresses"] as? [String])?.isEmpty == false
+            }), let connection = SCNetworkConnectionCreateWithServiceID(nil, service as CFString, nil, nil)
+            else { continue }
+            if SCNetworkConnectionGetStatus(connection) == .connected { return true }
+        }
+        return false
+    }
+
     static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
         var foundExecutable = false
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             guard isTrustedExecutable(at: path) else { continue }
+            if appContents(for: path) != nil { return path }
             do {
                 _ = try run(path, ["--version"])
                 return path
@@ -464,7 +505,7 @@ struct TSAccess: Sendable {
         if state.BackendState == "Starting" {
             throw AccessError.reconnecting
         }
-        guard state.BackendState == "Running" else { throw AccessError("Connect to Tailscale.") }
+        guard state.BackendState == "Running" else { throw AccessError.disconnected }
         return state
     }
 
@@ -565,7 +606,7 @@ struct TSAccess: Sendable {
             throw AccessError.reconnecting
         }
         guard state.BackendState == "Running" else {
-            throw AccessError("Connect to Tailscale.")
+            throw AccessError.disconnected
         }
         guard state.TUN != false else {
             throw AccessError.tunRequired
@@ -704,6 +745,9 @@ struct TSAccess: Sendable {
         // Status is JSON; Tailscale can write version warnings to stderr.
         let errors = Pipe()
         task.standardError = errors
+        if let contents = appContents(for: executable), !vpnConnected(contents) {
+            throw AccessError.disconnected
+        }
         do {
             try task.run()
         } catch {

@@ -19,12 +19,23 @@ static void arm_timer(tr_capture_pw_t *pw) {
     pw_loop_update_timer(pw_thread_loop_get_loop(pw->loop), pw->refresh_timer, &due, NULL, true);
 }
 
-static void schedule_refresh(tr_capture_pw_t *pw, unsigned step) {
-    int64_t due = now_us() + tr_refresh_delay_us(step);
+static void schedule_at(tr_capture_pw_t *pw, int64_t due) {
     bool pending = pw->refresh_us && pw->refresh_us <= due;
-    pw->refresh_step = step;
     pw->refresh_us = due;
     if (!pending) arm_timer(pw);
+}
+
+static void schedule_refresh(tr_capture_pw_t *pw, unsigned step) {
+    pw->refresh_step = step;
+    pw->content_pending = false;
+    pw->capture_pending = false;
+    schedule_at(pw, now_us() + tr_refresh_delay_us(step));
+}
+
+static void emit_content(tr_capture_pw_t *pw, int64_t now) {
+    pw->last_content_us = now;
+    tr_pw_emit_frame(pw, pw->capture_pending, 0);
+    schedule_refresh(pw, 0);
 }
 
 static bool can_refresh(tr_capture_pw_t *pw) {
@@ -39,9 +50,14 @@ static void on_refresh(void *userdata, uint64_t count) {
     int64_t deadline = pw->refresh_us;
     pw->refresh_us = 0;
     if (!can_refresh(pw)) return;
-    if (now_us() < deadline) {
+    int64_t now = now_us();
+    if (now < deadline) {
         pw->refresh_us = deadline;
         arm_timer(pw);
+        return;
+    }
+    if (pw->content_pending) {
+        emit_content(pw, now);
         return;
     }
     unsigned step = pw->refresh_step;
@@ -53,6 +69,10 @@ static void on_settle(void *userdata, uint64_t count) {
     (void)count;
     tr_capture_pw_t *pw = userdata;
     if (!can_refresh(pw)) return;
+    if (pw->content_pending) {
+        emit_content(pw, now_us());
+        return;
+    }
     tr_pw_emit_frame(pw, false, 1);
     schedule_refresh(pw, 1);
 }
@@ -82,6 +102,7 @@ void tr_pw_on_process(void *userdata) {
         atomic_store_explicit(&pw->has_loop_tid, true, memory_order_release);
     }
 
+    bool first = !pw->last_buffer;
     bool captured = false;
     struct pw_buffer *b;
     while ((b = pw_stream_dequeue_buffer(pw->stream))) {
@@ -102,8 +123,17 @@ void tr_pw_on_process(void *userdata) {
         }
     }
     if (pw->last_buffer) {
-        tr_pw_emit_frame(pw, captured, 0);
-        schedule_refresh(pw, 0);
+        int64_t now = now_us();
+        int fps = atomic_load_explicit(&pw->target_fps, memory_order_relaxed);
+        int64_t due = pw->last_content_us + 1000000 / fps;
+        pw->capture_pending |= captured;
+        if (first || now >= due) {
+            emit_content(pw, now);
+        } else {
+            // Keep the latest buffer for the deadline, even if the source goes idle.
+            pw->content_pending = true;
+            schedule_at(pw, due);
+        }
     }
 }
 
