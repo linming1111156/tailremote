@@ -1,4 +1,4 @@
-export const I18N_VERSION = '3669f9886920';
+export const I18N_VERSION = '3669f9886922';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -95,7 +95,19 @@ const EN_DICT = {
   "toolbar.hotkeys": "Hotkeys",
   "plugin.toolbar": "Local WASM plugins",
   "plugin.title": "WASM plugin",
-  "plugin.description": "Load a trusted local WebAssembly module. It reads full-resolution remote frames up to 10 times per second and can request only allowlisted keyboard keys.",
+  "plugin.description": "Load a trusted local WebAssembly module. It receives a reduced full-frame image up to 10 times per second and can request exact-resolution crops and allowlisted keyboard keys.",
+  "plugin.roiTitle": "Exact-resolution ROI (source pixels)",
+  "plugin.roiDescription": "Optional crop sent at original pixel precision after the reduced full frame. Leave blank to let the plugin choose regions.",
+  "plugin.roiX": "X",
+  "plugin.roiY": "Y",
+  "plugin.roiWidth": "Width",
+  "plugin.roiHeight": "Height",
+  "plugin.roiSize": "Video: {width} × {height}",
+  "plugin.roiIncomplete": "Fill in all four ROI values or leave them all blank.",
+  "plugin.roiInvalid": "ROI must be at least 64 × 64 and fit within the source frame.",
+  "plugin.resultRoi": "ROI · {count} ORB features",
+  "plugin.resultDetection": "Class {classId} · {score}%",
+  "plugin.resultMask": "ROI mask · {width} × {height} · {count} ORB features",
   "plugin.chooseFile": "Choose a WebAssembly plugin file",
   "plugin.noFile": "No file selected",
   "plugin.notLoaded": "No plugin loaded",
@@ -118,8 +130,8 @@ const EN_DICT = {
   "plugin.timeout": "Plugin stopped because frame processing took too long",
   "plugin.startTimeout": "Plugin startup took too long and was stopped",
   "plugin.backgroundStopped": "Plugin stopped while this page was in the background",
-  "plugin.fileSizeError": "Choose a non-empty WASM file no larger than 16 MiB",
-  "plugin.permissionFrames": "Read-only access to full-resolution frames up to 64 MiB RGBA per frame",
+  "plugin.fileSizeError": "Choose a non-empty WASM file no larger than 64 MiB",
+  "plugin.permissionFrames": "Read-only access to a reduced full frame and plugin-requested exact-resolution crops, up to 64 MiB RGBA per frame",
   "plugin.permissionKeys": "May request allowlisted key down/up events through the existing remote input channel",
   "plugin.permissionLimits": "Maximum 8 held keys and 30 key-down requests per second; key-up requests always pass so held keys can release",
   "plugin.localOnly": "Plugin bytes stay in this tab and are not uploaded; reload the page to discard them.",

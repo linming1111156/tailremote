@@ -2,6 +2,8 @@ const MAX_WASM_MEMORY = 256 * 1024 * 1024;
 const SCALED_FRAME_MAX_EDGE = 640;
 const MAX_ROI_COUNT = 8;
 const MAX_ROI_PIXELS_PER_FRAME = 16 * 1024 * 1024;
+const MAX_MASK_COUNT = 16;
+const MAX_MASK_PIXELS_PER_FRAME = 2 * 1024 * 1024;
 const decoder = new TextDecoder();
 let instance = null;
 
@@ -15,6 +17,69 @@ function pluginString(ptr, len) {
 function hasRoiAbi(exports) {
   return ['roi_count', 'roi_x', 'roi_y', 'roi_width', 'roi_height', 'process_roi']
     .every((name) => typeof exports[name] === 'function');
+}
+
+function readObservations(exports, frameWidth, frameHeight, sourceWidth, sourceHeight, scaledFrame) {
+  const names = ['result_count', 'result_x', 'result_y', 'result_width', 'result_height',
+    'result_kind', 'result_class', 'result_score_milli', 'result_aux'];
+  if (!names.every((name) => typeof exports[name] === 'function')) return null;
+  const count = Math.min(64, Math.max(0, exports.result_count() | 0));
+  const items = [];
+  let maskCount = 0;
+  let maskPixels = 0;
+  for (let index = 0; index < count; index += 1) {
+    const kind = exports.result_kind(index) >>> 0;
+    let x = exports.result_x(index) >>> 0;
+    let y = exports.result_y(index) >>> 0;
+    let width = exports.result_width(index) >>> 0;
+    let height = exports.result_height(index) >>> 0;
+    // New plugins can state the result coordinate space explicitly. Keep the
+    // original kind-1 ROI convention for modules built against the first ABI.
+    const coordinateSpace = typeof exports.result_coordinate_space === 'function'
+      ? exports.result_coordinate_space(index) >>> 0
+      : (kind === 1 ? 1 : 0);
+    if (coordinateSpace > 1) continue;
+    const sourceCoordinates = coordinateSpace === 1;
+    if (scaledFrame && !sourceCoordinates) {
+      const sx = sourceWidth / frameWidth;
+      const sy = sourceHeight / frameHeight;
+      x = Math.round(x * sx);
+      y = Math.round(y * sy);
+      width = Math.max(1, Math.round(width * sx));
+      height = Math.max(1, Math.round(height * sy));
+    }
+    const item = {
+      x,
+      y,
+      width,
+      height,
+      kind,
+      classId: exports.result_class(index) >>> 0,
+      score: Math.min(1000, exports.result_score_milli(index) >>> 0) / 1000,
+      aux: exports.result_aux(index) >>> 0,
+    };
+    if (!item.width || !item.height || item.x + item.width > sourceWidth || item.y + item.height > sourceHeight) continue;
+    if (kind === 2 && ['result_mask_ptr', 'result_mask_width', 'result_mask_height']
+      .every((name) => typeof exports[name] === 'function') && maskCount < MAX_MASK_COUNT) {
+      const maskWidth = exports.result_mask_width(index) >>> 0;
+      const maskHeight = exports.result_mask_height(index) >>> 0;
+      const maskLength = maskWidth * maskHeight;
+      const maskPtr = exports.result_mask_ptr(index) >>> 0;
+      const memory = exports.memory;
+      if (maskWidth > 0 && maskHeight > 0 && maskWidth <= 512 && maskHeight <= 512 &&
+          Number.isSafeInteger(maskLength) && maskPixels + maskLength <= MAX_MASK_PIXELS_PER_FRAME &&
+          maskPtr > 0 && memory instanceof WebAssembly.Memory &&
+          maskPtr + maskLength <= memory.buffer.byteLength) {
+        item.mask = new Uint8Array(memory.buffer, maskPtr, maskLength).slice();
+        item.maskWidth = maskWidth;
+        item.maskHeight = maskHeight;
+        maskPixels += maskLength;
+        maskCount += 1;
+      }
+    }
+    items.push(item);
+  }
+  return { type: 'observations', width: sourceWidth, height: sourceHeight, items };
 }
 
 function callWithRgba(exports, rgba, process) {
@@ -92,6 +157,14 @@ self.onmessage = async (event) => {
       if (exportedMemory !== importedMemory) throw new Error('Plugin must re-export env.memory as memory.');
       if (exportedMemory.buffer.byteLength > MAX_WASM_MEMORY) throw new Error('Plugin memory exceeds 256 MiB.');
       instance.exports.start?.();
+      const roi = msg.roi;
+      if (roi && typeof instance.exports.configure_ui_roi === 'function') {
+        const values = [roi.x, roi.y, roi.width, roi.height];
+        if (!values.every(Number.isSafeInteger) || roi.x < 0 || roi.y < 0 || roi.width < 64 || roi.height < 64 ||
+            instance.exports.configure_ui_roi(roi.x, roi.y, roi.width, roi.height) !== 1) {
+          throw new Error('The requested ROI is invalid for this plugin.');
+        }
+      }
       self.postMessage({ type: 'ready' });
     } catch (error) {
       self.postMessage({ type: 'error', message: error?.message || String(error) });
@@ -120,7 +193,11 @@ self.onmessage = async (event) => {
       callWithRgba(instance.exports, rgba, (ptr) => {
         (useScaledFrame ? process_frame_scaled : process_frame)(ptr, canvas.width, canvas.height, msg.timestamp);
       });
-      if (useScaledFrame) sendRequestedRois(bitmap, msg.timestamp);
+      if (hasRoiAbi(instance.exports)) sendRequestedRois(bitmap, msg.timestamp);
+      const observations = readObservations(
+        instance.exports, canvas.width, canvas.height, bitmap.width, bitmap.height, useScaledFrame,
+      );
+      if (observations) self.postMessage(observations);
       self.postMessage({ type: 'frame_done' });
     } catch (error) {
       self.postMessage({ type: 'error', message: error?.message || String(error) });
